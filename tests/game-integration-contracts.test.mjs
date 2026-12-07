@@ -45,7 +45,7 @@ test('le moteur branche réellement les directeurs audio et progression modulair
 
   assert.deepEqual(
     new Set(progressionImports),
-    new Set(['CYCLE_LAWS', 'createNextCyclePlan', 'evaluateEvolution', 'getCycleScaling']),
+    new Set(['CYCLE_LAWS', 'createNextCyclePlan', 'evaluateEvolution', 'getEvolutionGuide', 'getCycleScaling']),
   );
   assert.deepEqual(new Set(audioImports), new Set(['AudioDirector', 'emitAmbientTone']));
   assert.match(gameSource, /this\.director = new AudioDirector\(/);
