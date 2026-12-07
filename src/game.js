@@ -3487,11 +3487,25 @@ import {
           this.saveGame(false);
         }
       } else if (action === 'use-item') {
-        this.useItem(button.dataset.item);
+        const itemId = button.dataset.item;
+        this.useItem(itemId);
         this.renderMenu();
+        requestAnimationFrame(() => {
+          if (DOM.menu.classList.contains('hidden')) return;
+          const sameItem = Array.from(DOM.menuContent.querySelectorAll('[data-menu-action="use-item"]:not(:disabled)'))
+            .find((candidate) => candidate.dataset.item === itemId);
+          (sameItem || DOM.menuContent.querySelector('[data-menu-action="use-item"]:not(:disabled)')
+            || DOM.menuContent.querySelector('button:not(:disabled)')
+            || DOM.menuTabs.querySelector('.active'))?.focus();
+        });
       } else if (action === 'care-core') {
         if (this.mode !== 'world' || this.state.map !== 'city') return;
         this.openService('core');
+        requestAnimationFrame(() => {
+          if (DOM.service.classList.contains('hidden')) return;
+          (DOM.serviceContent.querySelector('button:not(:disabled)')
+            || DOM.service.querySelector('button:not(:disabled)'))?.focus();
+        });
       } else if (action === 'save') {
         this.saveGame();
       } else if (action === 'download-save') {

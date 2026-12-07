@@ -25,6 +25,8 @@ Le sommeil du Cœur, les sanctuaires, le rituel de confiance et le rappel médic
 
 La fiche du partenaire offre deux jauges, les délais, les stocks et les actions immédiates ration/stimulant. Le repos du Cœur est accessible depuis cette fiche en cité ; les sanctuaires conservent leur interaction et leur verrou par visite. Les erreurs déjà acquises influencent toujours les règles d’évolution et ne sont pas effacées par un repas.
 
+Après un soin, le focus revient à l’action correspondante si elle reste disponible, puis au prochain soin ou contrôle actif. Le raccourci vers le Cœur transfère aussi le focus au service ouvert, pour conserver la navigation au clavier et à la manette.
+
 ## Guide d’évolution
 
 `getEvolutionGuide` réemploie le résultat exact de `evaluateEvolution`, son ordre de départage et ses composantes. Il ne modifie ni la sélection ni la progression.
@@ -77,7 +79,9 @@ Les nouveaux scénarios vérifient notamment :
 
 ### Contrôle visuel
 
-Le navigateur distant a refusé la connexion au serveur local `127.0.0.1:4173` (`ERR_CONNECTION_REFUSED`). Aucun parcours local ordinateur ou tactile n’est déclaré validé par cette tentative. Le contrôle visuel doit être réalisé sur l’aperçu de la branche lorsqu’il est disponible ; ce document sera complété avec les observations effectives. La production n’est pas promue par ce lot.
+Le navigateur distant a refusé la connexion au serveur local `127.0.0.1:4173` (`ERR_CONNECTION_REFUSED`). La PR [nº 6](https://github.com/darknigthmare/echobound/pull/6) est publiée en brouillon. Vercel a créé automatiquement un aperçu de branche, observé en attente (`QUEUED`) sans journal de build ; son ouverture avec le lien temporaire fourni par le connecteur a redirigé vers la connexion Vercel.
+
+Aucun parcours interactif ordinateur ou tactile n’est donc déclaré validé. La revue statique des nouveaux panneaux ne relève pas de débordement structurel évident ; elle a permis de corriger les deux transferts de focus après un soin et vers le Cœur. Le contrôle visuel de l’aperçu reste à effectuer. La production n’est pas promue par ce lot.
 
 ## Suites identifiées
 
