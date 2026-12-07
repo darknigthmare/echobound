@@ -4,6 +4,18 @@
 
 Production : [echobound.vercel.app](https://echobound.vercel.app)
 
+## Partenaire et coupes de la cité
+
+Le complément inspiré de la comparaison avec [Digimon World Online — Cuemanga](https://cuemanga.com/digimon/) renforce les soins et l’arène dans l’univers original d’ECHObound. L’[audit de référence](docs/CUEMANGA_REFERENCE_AUDIT.md) distingue les annonces de ce projet, l’existant et les suites possibles ; les [règles et vérifications du lot](docs/WORLDLIKE_COMPLETION.md) détaillent le comportement livré.
+
+- **Demandes de soins** : la faim et la fatigue apparaissent ensemble dans le HUD. Leur bouton ouvre la fiche du partenaire, avec jauges, délais, rations, stimulants et accès au repos du Cœur depuis la cité. À 80 de faim ou 82 de fatigue, 90 minutes de jeu permettent de réagir avant une erreur. Chaque besoin ne compte qu’une erreur par épisode ; un repas ou un repos suffisant réarme sa demande.
+- **Repos respecté** : dormir, récupérer dans un sanctuaire et recevoir le rappel médical ne produisent pas de négligence. Les menus sans activité, les pauses et la fermeture du jeu ne font pas avancer les besoins.
+- **Quatre voies lisibles** : la fiche présente les indices réels d’évolution, les facteurs qui les composent et des conseils. La tendance courante est révélée ; les autres formes restent à découvrir. Un indice est une affinité de sélection, pas un pourcentage de chance.
+- **Trois coupes de Skarn** : après son recrutement, l’Arène propose les coupes des Échos, des Carapaces et de l’Unisson, chacune avec trois adversaires et une finale. Les coupes s’ouvrent aux niveaux 4, 7 et 10, après la précédente. Soins et sorties sont possibles entre les manches ; le prochain adversaire est conservé après rechargement.
+- **Records et dotations** : meilleure performance personnelle en tours, dotation de première victoire unique et récompense de revanche distincte. Défaite, abandon, renaissance et Nouveau Cycle+ annulent seulement la série active. Les coupes remportées et leurs records restent acquis.
+
+Ces ajouts sont jouables localement contre l’IA. Les services réseau, échanges entre joueurs et donjons coopératifs ne sont pas inclus dans ce lot.
+
 ## Exploration longue
 
 Les quatre régions forment désormais de véritables expéditions de cinq secteurs chacune, soit vingt cartes distinctes autour de Nox Arca. Les passages entre secteurs, détours narratifs, patrouilles, sanctuaires, gardiens et raccourcis persistants donnent à chaque territoire une progression propre. La cité reste le centre vivant de la campagne et s’enrichit grâce aux recrues ramenées des régions.
@@ -21,6 +33,8 @@ La version web est une PWA statique, sans dépendance d’exécution ni service 
 - `src/expedition-atlas.js` calcule le carnet et le guidage sans modifier la sauvegarde ni révéler les lieux inconnus ;
 - `src/combat-rules.js` porte les techniques propres aux formes, la garde, l’Unisson et la seconde phase du boss final ;
 - `src/progression-rules.js` porte l’évolution liée aux soins et les lois du Nouveau Cycle+ ;
+- `src/partner-care.js` suit les demandes, délais de grâce, réarmements et conseils de soins ;
+- `src/arena-cups.js` définit les neuf adversaires des coupes, leurs accès, dotations et records ;
 - `src/save-system.js` gère validation, migrations et sauvegardes de secours ;
 - `src/audio-director.js` produit les ambiances procédurales originales ;
 - `src/platform.js`, `manifest.webmanifest` et `sw.js` assurent installation, mise à jour et fonctionnement hors ligne.

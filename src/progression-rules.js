@@ -227,6 +227,46 @@ export function getEvolutionTarget(partner) {
   return evaluateEvolution(partner).targetFormId;
 }
 
+/** Player-facing forecast, derived from the exact selection scores (never odds).
+ * Unknown targets remain hidden by the view until discovered or currently dominant.
+ */
+export function getEvolutionGuide(partner = {}) {
+  const decision = evaluateEvolution(partner);
+  const labels = {
+    power: 'Puissance', speed: 'Vitesse', instinct: 'Instinct', strain: 'Tension',
+    morale: 'Moral', guard: 'Défense', discipline: 'Discipline', stability: 'Soins',
+    bond: 'Lien', balance: 'Équilibre', disciplineBalance: 'Discipline équilibrée',
+  };
+  const advice = {
+    feral: 'Entraîne la puissance et la vitesse. Une forte tension peut aussi peser dans cette voie ; négliger ton partenaire n’est pas nécessaire.',
+    aegis: 'Entraîne la défense, travaille la communication et garde un rythme de repas et de repos régulier.',
+    oracle: 'Entraîne l’esprit, soutiens le moral et garde les besoins bas pour stabiliser la mémoire.',
+    concord: 'Équilibre les quatre aptitudes, renforce le lien et vise une discipline proche de 65.',
+  };
+  const routes = decision.targetStage ? PATH_ORDER.map((id) => {
+    const path = EVOLUTION_PATHS[id];
+    return {
+      id,
+      name: path.name,
+      description: path.description,
+      advice: advice[id],
+      targetFormId: path.targets[decision.targetStage],
+      score: decision.scores[id],
+      dominant: decision.pathId === id,
+      // These are soft thresholds: falling below them penalises the score, not eligibility.
+      concord: id === 'concord' ? {
+        bondTarget: decision.targetStage === 3 ? 84 : 76,
+        stabilityTarget: decision.targetStage === 3 ? 58 : 48,
+        penalty: decision.concordPenalty,
+      } : null,
+      contributions: Object.entries(decision.breakdown[id])
+        .sort((a, b) => b[1] - a[1])
+        .map(([key, value]) => ({ key, label: labels[key], value: round(value) })),
+    };
+  }).sort((a, b) => b.score - a.score) : [];
+  return deepFreeze({ decision, routes });
+}
+
 const BASE_CYCLE_EFFECTS = deepFreeze({
   enemyHpMultiplier: 1,
   enemyPowerMultiplier: 1,

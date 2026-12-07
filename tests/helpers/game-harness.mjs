@@ -75,6 +75,21 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
   vm.runInContext(await readFile(new URL('../../src/save-system.js', import.meta.url), 'utf8'), context);
   const realmJson = vm.runInContext('JSON', context);
   const realmClone = (value) => realmJson.parse(JSON.stringify(value));
+  // Browser imports share their realm with the game. Node imports above do not:
+  // these pure factories create plain records that are assigned directly to the
+  // runtime state, which the save layer validates BEFORE calling migrations.
+  // Recreate only those factory results in the game's realm. Do not wrap combat
+  // resolvers that intentionally mutate the supplied actors, or relax the real
+  // save system's rejection of foreign/custom prototypes.
+  for (const name of [
+    'normalizeCareState', 'reconcileCareState', 'advancePartnerCare',
+    'normalizeArenaCupState', 'abandonArenaCup', 'startArenaCup',
+    'recordArenaCupWin', 'applyArenaCupOpponent',
+  ]) {
+    const factory = bindings[name];
+    assert.equal(typeof factory, 'function', `Missing state factory ${name}`);
+    context[name] = (...args) => realmClone(factory(...args));
+  }
   const realSaveSystem = context.ECHOboundSaveSystem;
   context.ECHOboundSaveSystem = {
     ...realSaveSystem,
