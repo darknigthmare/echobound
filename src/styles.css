@@ -41,6 +41,10 @@ button.primary { color: #071018; background: linear-gradient(135deg, var(--cyan)
 .meter.mp i { background: linear-gradient(90deg, #5da8ff, #9beaff); }
 .meter b { position: absolute; inset: -3px 4px auto auto; font-size: .57rem; text-shadow: 0 1px 2px #000; }
 .tiny-stats { display: flex; justify-content: space-between; margin-top: 4px; color: var(--muted); font-size: .63rem; }
+.need-shortcut { pointer-events: auto; padding: 3px 6px; border-radius: 4px; margin: -2px 0; min-height: 28px; color: var(--green); font-size: inherit; letter-spacing: 0; text-transform: none; }
+.need-shortcut[data-severity="warning"] { color: var(--amber); border-color: var(--amber); }
+.need-shortcut[data-severity="critical"], .need-shortcut[data-severity="neglected"] { color: #ffd2d6; border-color: var(--danger); background: #441c2a; }
+.need-shortcut:disabled { opacity: .8; }
 .world-panel { display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .world-panel strong { color: var(--violet); font-size: .84rem; letter-spacing: .12em; }
 .world-panel span { color: var(--muted); font-size: .64rem; margin-top: 2px; }
@@ -77,6 +81,32 @@ button.primary { color: #071018; background: linear-gradient(135deg, var(--cyan)
 .data-card p { margin: 4px 0; color: var(--muted); font-size: .72rem; line-height: 1.4; }
 .stat-row { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed rgba(255,255,255,.08); padding: 6px 0; font-size: .7rem; }
 .stat-row:last-child { border: 0; }
+.partner-guide, .arena-cups { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); min-width: 0; }
+.partner-guide > h3, .arena-cups > h3 { margin: 0 0 8px; color: var(--cyan); font-size: .8rem; letter-spacing: .1em; }
+.partner-guide > p, .arena-cups > p, .care-actions > p { font-size: .72rem; color: var(--muted); line-height: 1.5; margin: 8px 0 12px; }
+.need-card .stat-row { align-items: baseline; }
+.need-card h3 { margin-bottom: 0; }
+.need-card[data-severity="critical"], .need-card[data-severity="neglected"] { border-color: rgba(255,107,120,.65); background: rgba(255,107,120,.06); }
+.need-card[data-severity="warning"] { border-color: rgba(255,201,117,.5); }
+.need-card meter { display: block; width: 100%; height: 16px; margin: 8px 0; accent-color: var(--amber); }
+.care-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; align-items: stretch; }
+.care-actions > button { flex: 1 1 160px; min-height: 48px; padding: 10px; font-size: .65rem; }
+.care-actions button small { display: block; color: var(--muted); font-size: .65rem; font-weight: 500; text-transform: none; letter-spacing: normal; margin-top: 5px; }
+.evolution-routes, .cup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
+.evolution-route { min-width: 0; }
+.evolution-route.dominant { border-color: var(--green); background: rgba(139,240,178,.04); }
+.route-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.route-heading h4, .cup-card h4, .active-cup h4 { color: var(--cyan); font-size: .73rem; line-height: 1.4; margin: 0 0 8px; letter-spacing: .06em; }
+.route-heading b { color: var(--green); font-variant-numeric: tabular-nums; }
+.evolution-route details { margin-top: 10px; font-size: .7rem; }
+.evolution-route summary { cursor: pointer; color: var(--cyan); padding: 8px 0; }
+.arena-cups { grid-column: 1 / -1; }
+.active-cup { border-color: var(--amber); margin: 12px 0; }
+.cup-rounds { padding-left: 18px; font-size: .67rem; line-height: 1.5; }
+.cup-rounds li { margin: 8px 0; }
+.cup-rounds small { display: block; color: var(--muted); }
+.cup-card { display: flex; flex-direction: column; min-width: 0; }
+.cup-card > .service-action { width: 100%; margin-top: auto; }
 .badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; margin: 3px; border: 1px solid rgba(255,255,255,.11); background: rgba(255,255,255,.035); font-size: .58rem; color: var(--muted); }
 .badge.ok { color: var(--green); border-color: rgba(139,240,178,.25); }
 .badge.locked { opacity: .5; }
