@@ -112,7 +112,6 @@ import {
 import {
   RESIDENT_RECORDS,
   getCityConversation,
-  getPairLines,
   getWelcome,
 } from './city-life.js';
 import {
@@ -129,7 +128,9 @@ import { EFFORT, MEAL_WEIGHT, getBuild, getCoat, getIdealWeight, getInheritance,
 import { SECRET_FORMS, SECRET_FORM_IDS, findSecretForm } from './secret-forms.js';
 import { DISTRICT_SIDES, DISTRICT_WISHES, acceptWish, chooseDistrict, getDistrictBalance, getWishStatus } from './district-wishes.js';
 import { drawDistrict, drawProp } from './district-art.js';
-import { EVENT_IDS, EVENT_SPOT, MARKET_LOT, finishEvent, getCityEvent, getPrice } from './city-events.js';
+import { EVENT_IDS, EVENT_SPOT, HELPERS, MARKET_LOT, finishEvent, getCityEvent, getPrice, getVolunteers } from './city-events.js';
+import { FRIENDSHIPS, FRIENDSHIP_IDS, FRIENDSHIP_REWARD, getFriendshipId, getFriendships, hasFriend, hearMeeting, isFriendship } from './friendships.js';
+import { EPILOGUES, drawEpilogue, getCityPath } from './epilogues.js';
 import { getRoutine, stepWalkers } from './city-routine.js';
 import { drawEvolution } from './evolution-scene.js';
 import { ACT_SECONDS, IDLE_DELAY, chooseIdleAct, drawActProps, drawSnooze, getActPose } from './partner-acts.js';
@@ -352,6 +353,8 @@ import {
     starterCards: document.getElementById('starter-cards'),
     starterBack: document.getElementById('starter-back'),
     ending: document.getElementById('ending-screen'),
+    endingTitle: document.getElementById('ending-title'),
+    endingView: document.getElementById('ending-view'),
     endingCopy: document.getElementById('ending-copy'),
     endingStats: document.getElementById('ending-stats'),
     continueAfterEnding: document.getElementById('continue-after-ending'),
@@ -829,6 +832,7 @@ import {
     { id: 'districts', name: 'UNE VILLE CHOISIE', text: 'Décider de l’avenir des douze quartiers.', test: (g) => Object.keys(g.state.companion.district.choices).length >= QUEST_IDS.length },
     { id: 'secret_form', name: 'HORS DES QUATRE VOIES', text: 'Atteindre une forme secrète.', test: (g) => SECRET_FORM_IDS.some((id) => g.state.partner.evolutions.includes(id)) },
     { id: 'city_events', name: 'LA VILLE A UN CALENDRIER', text: 'Vivre une fête, un marché et une alerte à Nox Arca.', test: (g) => g.state.companion.district.events.seen.length >= EVENT_IDS.length },
+    { id: 'friendships', name: 'DES LIENS SANS TOI', text: 'Écouter jusqu’au bout six amitiés entre habitants.', test: (g) => getFriendships(g.state).length >= 6 },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -1301,12 +1305,14 @@ import {
       });
       DOM.dialogueSkip.addEventListener('click', () => this.finishDialogue());
       DOM.dialogue.addEventListener('pointerdown', (event) => {
+        this.choicePressed = Boolean(event.target.closest('[data-dialogue-choice]'));
         if (event.target.closest('button')) return;
         this.advanceDialogue();
       });
       DOM.dialogueChoices.addEventListener('click', (event) => {
         const button = event.target.closest('[data-dialogue-choice]');
-        if (!button) return;
+        // L'appui qui termine le texte fait apparaître les choix sous le doigt : son relâchement ne choisit rien.
+        if (!button || (event.detail > 0 && !this.choicePressed)) return;
         const choice = this.dialogueOptions?.choices?.[Number(button.dataset.dialogueChoice)];
         if (choice) this.selectDialogueChoice(choice);
       });
@@ -2444,7 +2450,7 @@ import {
         const resident = RESIDENTS[entity.id];
         if (resident) this.openService(resident.service, resident.name);
       } else if (entity.type === 'meeting') {
-        this.showDialogue('RENCONTRE', getPairLines(...entity.data).map(([id, text]) => `${RESIDENTS[id].name} — « ${text} »`), () => DOM.canvas.focus());
+        this.hearResidents(...entity.data);
       } else if (entity.type === 'city-event') {
         this.openCityEvent();
       } else if (entity.type === 'gathering') {
@@ -2497,7 +2503,9 @@ import {
     getMusicScene(place) {
       if (!this.state) return null;
       const enemy = this.battle?.enemy;
-      return makeScene({ place, night: this.isNight(), stage: Math.floor(this.state.recruited.length / 4),
+      const event = this.state.map === 'city' && !enemy ? getCityEvent(this.state) : null;
+      const tune = this.evolution ? (this.evolution.reveal === null ? 'cocon' : 'eclosion') : event?.live ? event.id : null;
+      return makeScene({ place, tune, night: this.isNight(), stage: Math.floor(this.state.recruited.length / 4),
         march: enemy ? (enemy.final ? 'finale' : enemy.boss || enemy.guardianFlag ? 'guardian' : 'battle') : null });
     }
 
@@ -2672,6 +2680,7 @@ import {
       const settle = (message) => {
         finishEvent(event, this.state); this.checkAchievements(); this.updateHud(); this.saveGame(false); this.toast(message, 4200); DOM.canvas.focus();
       };
+      const volunteers = getVolunteers(this.state.recruited, event.day, (id) => Number(hasFriend(id, this.state)));
       const offer = {
         fete: { pages: ['Des lanternes entre les toits, une table trop longue, et personne ne sait qui a commencé à chanter.', `${p.name} a déjà repéré les plats.`], label: 'Faire la fête · 1 heure', go: () => {
           this.advanceTime(60);
@@ -2684,15 +2693,32 @@ import {
           for (const [id, count] of Object.entries(MARKET_LOT.items)) this.state.inventory[id] = Math.min(SAVE_VALUE_LIMITS.counter, (this.state.inventory[id] || 0) + count);
           settle('Lot du jour acheté. Les remises du Bazar durent jusqu’à la fin du marché.');
         } },
-        alerte: { pages: ['Une silhouette a franchi les portes avec la nuit. Les volets se ferment un à un.', 'Tu peux la repousser. Si tu échoues, les habitants prendront le relais : tu ne perdras rien.'], label: 'Se battre', go: () => {
-          const enemy = this.makeEnemy({ id: 'city_intruder', name: 'RÔDEUR DU SILENCE', style: 'dread', color: '#ff7a8a', level: Math.max(3, p.level) }, { patrolId: null });
-          enemy.cityAlert = true; enemy.credits = 50 + p.level * 10; this.startBattle(enemy);
+        alerte: { pages: [`${event.foe?.name} a franchi les portes avec la nuit. ${event.foe?.text}`, 'Tu peux la repousser. Si tu échoues, les habitants prendront le relais : tu ne perdras rien.'], label: 'Y aller seul', helpers: volunteers.map((id) => ({ id, label: `Avec ${RESIDENTS[id].name} · ${HELPERS[id].text}` })), go: (helper) => {
+          const enemy = this.makeEnemy({ ...event.foe, level: Math.max(3, p.level) }, { patrolId: null });
+          for (const [key, factor] of Object.entries(event.foe.factors)) enemy[key] = Math.round(enemy[key] * factor);
+          // Un partenaire évolué abat un ennemi ordinaire en deux coups : l'intrus tient assez pour laisser agir le renfort.
+          enemy.maxHp = Math.round(enemy.maxHp * clamp(p.level * .38 - .3, 1.2, 3)); enemy.power = Math.round(enemy.power * (p.level < 11 ? 1 + p.level * .03 : 1));
+          enemy.hp = enemy.maxHp; enemy.cityAlert = true; enemy.helper = volunteers.includes(helper) ? helper : null; enemy.credits = 50 + p.level * 10; this.startBattle(enemy);
         } },
       }[event.id];
       this.showDialogue(event.name, offer.pages, null, {
-        choicePrompt: event.text, choices: [{ id: 'go', label: offer.label }, { id: 'later', label: 'Plus tard' }],
-        onChoice: (choice) => { if (choice.id === 'go') offer.go(); else DOM.canvas.focus(); },
+        choicePrompt: event.text, choices: [...(offer.helpers || []), { id: 'go', label: offer.label }, { id: 'later', label: 'Plus tard' }],
+        onChoice: (choice) => { if (choice.id === 'later') DOM.canvas.focus(); else offer.go(choice.id); },
       });
+    }
+
+    /** L'épisode est acquis et enregistré avant l'affichage : fermer le dialogue ne perd rien. */
+    hearResidents(a, b) {
+      const heard = hearMeeting(a, b, this.state, formatTime(this.state.timeMinutes).day);
+      if (!heard) return;
+      const pages = heard.lines.map(([id, text]) => `${RESIDENTS[id].name} — « ${text} »`);
+      if (heard.completed) {
+        this.state.credits = Math.min(SAVE_VALUE_LIMITS.counter, this.state.credits + FRIENDSHIP_REWARD);
+        pages.push(`${FRIENDSHIPS[heard.id].memory} Amitié scellée : +${FRIENDSHIP_REWARD} crédits, et un renfort plus efficace lors des alertes.`);
+        this.checkAchievements();
+      }
+      this.updateHud(); this.saveGame(false);
+      this.showDialogue(`${heard.title.toUpperCase()} · ${heard.episode}/3`, pages, () => DOM.canvas.focus());
     }
 
     listenToCity() {
@@ -3894,6 +3920,7 @@ import {
         ['Promesses', state.companion.quests.done.length, QUEST_IDS.length],
         ['Quartiers', Object.keys(state.companion.district.choices).length, QUEST_IDS.length],
         ['Événements de cité', state.companion.district.events.seen.length, EVENT_IDS.length],
+        ['Amitiés', getFriendships(state).length, FRIENDSHIP_IDS.length],
         ['Coupes', Object.keys(ARENA_CUPS).filter((id) => state.arenaCups.completed[id]).length, Object.keys(ARENA_CUPS).length],
         ['Formes', state.partner.evolutions.filter((id) => !hasOwn(SECRET_FORMS, id)).length, Object.keys(FORMS).length - SECRET_FORM_IDS.length],
         ['Formes secrètes', state.partner.evolutions.filter((id) => hasOwn(SECRET_FORMS, id)).length, SECRET_FORM_IDS.length],
@@ -4376,7 +4403,16 @@ import {
       const cards = entries.map(({ id, status, have, total }) => `<article class="data-card"><h3>${RESIDENT_QUESTS[id].title}</h3><p>${RESIDENTS[id].name}${status === 'available' ? '' : ` · ${RESIDENT_QUESTS[id].goal.text}`}</p><span class="badge ${status === 'done' ? 'ok' : ''}">${labels[status]}${status === 'active' ? ` ${have}/${total}` : ''}</span>${this.renderWishBadge(id)}</article>`).join('');
       const { refuge, essor } = getDistrictBalance(this.state); const event = getCityEvent(this.state); const days = 3 - (formatTime(this.state.timeMinutes).day % 3);
       const agenda = this.state.recruited.length < 3 ? 'Trois habitants suffiront pour que la ville ait son calendrier.' : event ? `Aujourd’hui : ${event.name}, ${event.from} h – ${event.to} h${event.done ? ' · vécu' : event.over ? ' · terminé' : ''}. ${event.text}` : `Prochain événement dans ${days} jour${days > 1 ? 's' : ''}.`;
-      return `<section class="expedition-journal" aria-label="Calendrier de la cité"><h3>CALENDRIER DE LA CITÉ</h3><p>${agenda}</p></section><section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${refuge + essor ? `<p>Quartiers choisis : ${refuge} refuge(s), ${essor} essor(s) sur ${QUEST_IDS.length}. Refuge : +${(refuge * .25).toFixed(2).replace('.', ',')} lien et −${refuge} faim par nuit au Cœur. Essor : +${essor} % de crédits par victoire.</p>` : ''}${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+      return `<section class="expedition-journal" aria-label="Calendrier de la cité"><h3>CALENDRIER DE LA CITÉ</h3><p>${agenda}</p></section>${this.renderFriendships()}<section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${refuge + essor ? `<p>Quartiers choisis : ${refuge} refuge(s), ${essor} essor(s) sur ${QUEST_IDS.length}. Refuge : +${(refuge * .25).toFixed(2).replace('.', ',')} lien et −${refuge} faim par nuit au Cœur. Essor : +${essor} % de crédits par victoire.</p>` : ''}${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+    }
+
+    renderFriendships() {
+      const { recruited, companion: { district: { bonds } } } = this.state;
+      const cards = FRIENDSHIP_IDS.filter((id) => id.split('_').every((resident) => recruited.includes(resident))).map((id) => {
+        const step = bonds[id]?.[0] || 0; const [a, b] = id.split('_');
+        return `<article class="data-card"><h3>${RESIDENTS[a].name} et ${RESIDENTS[b].name}</h3><p>${step === 3 ? FRIENDSHIPS[id].memory : step ? FRIENDSHIPS[id].title : 'À écouter en ville, à 10 h, 12 h ou 16 h.'}</p><span class="badge">${step === 3 ? 'AMIS' : `ÉPISODE ${step}/3`}</span></article>`;
+      }).join('');
+      return cards ? `<section class="expedition-journal" aria-label="Amitiés entre habitants"><h3>AMITIÉS · ${getFriendships(this.state).length}/${FRIENDSHIP_IDS.length}</h3><div class="menu-grid">${cards}</div></section>` : '';
     }
 
     renderWishBadge(id) {
@@ -4822,7 +4858,7 @@ import {
         if (b[lunge] <= IMPACT) b[hit] = Math.max(0, b[hit] - dt * 3.6);
       }
       b.effects = (b.effects || []).filter((effect) => (effect.age += dt) < 1.25);
-      b.skillBurst = Math.max(0, b.skillBurst - dt * 2.8);
+      b.skillBurst = Math.max(0, b.skillBurst - dt * 2.8); b.helperLunge = Math.max(0, (b.helperLunge || 0) - dt * 1.8);
 
       if (b.phase === 'player') {
         const keyCommands = this.getBattleKeys();
@@ -5053,8 +5089,27 @@ import {
       return false;
     }
 
+    /** Renfort d'un habitant pendant une alerte, un tour sur deux. Renvoie true si le combat s'achève. */
+    helperTurn() {
+      const b = this.battle; const id = b.enemy.helper;
+      if (!id || b.turn % 2) return false;
+      const { partner: p } = this.state; const boost = hasFriend(id, this.state) ? 1.25 : 1; const { name, color } = RESIDENTS[id]; const { kind } = HELPERS[id];
+      const before = b.log.replace(/\.$/, ''); b.helperLunge = 1;
+      if (kind === 'strike') {
+        const damage = Math.round((6 + p.level * 2.4) * boost);
+        this.pushBattleEffect('enemy', { text: damage, color }); this.setBattleLog(`${before} · ${name} frappe : ${damage}.`);
+        return this.handleEnemyDamageResult(resolveFinalBossDamage(b.enemy, damage));
+      }
+      if (kind === 'ward') b.allyGuard = true;
+      else if (kind === 'heal') p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * .1 * boost));
+      else { this.gainBattleSync(16 * boost); p.mp = Math.min(p.maxMp, p.mp + Math.round(6 * boost)); }
+      const text = { ward: 'GARDE', heal: 'SOIN', focus: 'ACCORD' }[kind];
+      this.pushBattleEffect('ally', { text, support: true, color }); this.setBattleLog(`${before} · ${name} ${HELPERS[id].text}.`);
+      return false;
+    }
+
     afterPlayerAction() {
-      if (!this.battle || this.battle.ended) return;
+      if (!this.battle || this.battle.ended || this.helperTurn()) return;
       this.battle.phase = 'enemy-wait';
       this.battle.timer = .72;
     }
@@ -5737,6 +5792,10 @@ import {
       if (!this.gpu && this.mode !== 'world' && this.mode !== 'ending') this.renderParticles();
       ctx.restore();
 
+      if (this.mode === 'ending' && this.state) {
+        const form = FORMS[this.state.partner.formId]; const neighbours = this.state.recruited.map((id) => RESIDENTS[id]).filter(Boolean);
+        drawEpilogue(DOM.endingView.getContext('2d'), getCityPath(getDistrictBalance(this.state)), form, neighbours, motionScale ? this.elapsed : 0);
+      }
       if (this.evolution) drawEvolution(uiCtx, this.evolution, this.viewWindow.x + this.viewWindow.w / 2, this.getAccessibilitySettings().reducedMotion);
       if (this.flash > 0) {
         ctx.fillStyle = `rgba(225,245,255,${this.flash * .55})`;
@@ -5828,7 +5887,7 @@ import {
           const facing = settled && partner ? Math.sign(routine[partner].spot.x - spot.x) : walker.facing;
           drawables.push({ y: walker.y, draw: () => {
             drawCreature(ctx, walker.x, walker.y, .43, resident.style, resident.color, facing, 1, this.elapsed, { walk: walker.walk });
-            if (settled && partner && !this.mirrorPass && Math.floor(this.elapsed / 2.4) % 2 === Number(residentId < partner)) this.drawChatter(walker.x, walker.y - 30);
+            if (settled && partner && !this.mirrorPass && Math.floor(this.elapsed / 2.4) % 2 === Number(residentId < partner)) this.drawChatter(walker.x, walker.y - 30, isFriendship(getFriendshipId(residentId, partner), this.state));
           } });
         });
       } else {
@@ -6516,10 +6575,11 @@ import {
       this.drawEntityLabel(x, y - 78, 'CŒUR DE NOX ARCA', `ÉCHO ${score} · RANG ${rank}`);
     }
 
-    drawChatter(x, y) {
+    drawChatter(x, y, friends) {
       uiCtx.save(); uiCtx.fillStyle = 'rgba(240,248,255,.94)'; uiCtx.beginPath(); uiCtx.ellipse(x, y, 12, 7.5, 0, 0, TAU); uiCtx.fill();
       uiCtx.beginPath(); uiCtx.moveTo(x - 4, y + 6); uiCtx.lineTo(x, y + 12); uiCtx.lineTo(x + 4, y + 6); uiCtx.fill(); uiCtx.fillStyle = '#28344f';
-      for (let i = -1; i <= 1; i += 1) { uiCtx.beginPath(); uiCtx.arc(x + i * 5, y + Math.sin(this.elapsed * 7 + i) * 1.4, 1.7, 0, TAU); uiCtx.fill(); }
+      if (friends) { uiCtx.fillStyle = '#e0567f'; uiCtx.beginPath(); uiCtx.moveTo(x, y + 5); uiCtx.bezierCurveTo(x - 9, y - 1, x - 4, y - 7, x, y - 2); uiCtx.bezierCurveTo(x + 4, y - 7, x + 9, y - 1, x, y + 5); uiCtx.fill(); }
+      else for (let i = -1; i <= 1; i += 1) { uiCtx.beginPath(); uiCtx.arc(x + i * 5, y + Math.sin(this.elapsed * 7 + i) * 1.4, 1.7, 0, TAU); uiCtx.fill(); }
       uiCtx.restore();
     }
 
@@ -6533,7 +6593,7 @@ import {
         prop('bell', x - 46, y + 10, event.color);
         drawables.push({ y, draw: () => {
           for (let i = 0; i < 3; i += 1) { const k = (t * .35 + i / 3) % 1; ctx.strokeStyle = hexToRgba(event.color, .5 * (1 - k)); ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y + 18, 20 + k * 70, 7 + k * 24, 0, 0, TAU); ctx.stroke(); }
-          drawCreature(ctx, x, y, .72, 'dread', event.color, -1, 2, t, { mark: true }); label();
+          drawCreature(ctx, x, y, .72, event.foe.style, event.foe.color, -1, 2, t, { mark: true }); label();
         } });
         return;
       }
@@ -6905,6 +6965,8 @@ import {
       };
       ctx.save(); ctx.translate(128, 300); ctx.scale(2.35, 2.35);
       drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0); ctx.restore();
+      const helper = RESIDENTS[b.enemy.helper];
+      if (helper) actor('helper', 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 300, 1.05, () => drawCreature(ctx, 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 1.05, helper.style, helper.color, 1, 1, this.elapsed, { attack: Math.sin(Math.PI * b.helperLunge) }));
       if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 74);
       if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 82);
       actor('ally', allyX, allyY, 346, allyScale, () => drawCreature(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }));
@@ -6985,6 +7047,7 @@ import {
     showEnding() {
       if (!this.state) return;
       this.mode = 'ending';
+      DOM.toast.classList.add('hidden');
       document.body.classList.remove('game-active', 'in-battle');
       DOM.battleUi.classList.add('hidden');
       DOM.menu.classList.add('hidden');
@@ -7005,11 +7068,15 @@ import {
         : completedChronicles.length
           ? ` ${completedChronicles.length} chronique(s) de retour témoignent déjà que reconstruire ne signifie pas effacer. Les autres mémoires pourront encore être suivies.`
           : ' Ses territoires conservent encore des mémoires auxquelles la cité devra choisir de répondre.';
-      DOM.endingCopy.textContent = endingBase + chronicleEpilogue;
+      const path = getCityPath(getDistrictBalance(this.state)); const friends = getFriendships(this.state);
+      const memories = friends.length ? ` ${friends.slice(0, 2).map((id) => FRIENDSHIPS[id].memory).join(' ')}` : '';
+      DOM.endingTitle.textContent = EPILOGUES[path].title; DOM.endingTitle.style.setProperty('color', EPILOGUES[path].color);
+      DOM.endingCopy.textContent = [endingBase, EPILOGUES[path].text, memories, chronicleEpilogue].map((part) => part.trim()).filter(Boolean).join('\n\n');
       DOM.endingStats.innerHTML = `
         <span>${this.state.recruited.length}/12 HABITANTS</span>
         <span>CITÉ ${this.getCityScore()}</span>
         <span>${completedChronicles.length}/${CHRONICLE_IDS.length} CHRONIQUES</span>
+        <span>${friends.length}/${FRIENDSHIP_IDS.length} AMITIÉS</span>
         <span>${this.getTotalWins()} VICTOIRES</span>
         <span>${p.evolutions.length} FORMES</span>
         <span>JOUR ${formatTime(this.state.timeMinutes).day}</span>

@@ -27,12 +27,25 @@ const MARCHES = Object.freeze({
   finale: { bpm: 148, arp: '04742474', bass: 'rrorrorf', drums: 'k.hks.hkk.kks.kh', chords: [0, 1, 0, 6, 5, 1, 3, 4], wave: 'sawtooth',
     lead: ['b---9-b-', 'c-b-9-8-', '7-9-b---', 'a---8-6-', '9-7-5-7-', '8---c---', 'b-9-7-5-', '8---b---'] },
 });
+/** Airs de circonstance : ils remplacent le thème du lieu, avec leur propre mode. */
+const TUNES = Object.freeze({
+  fete: theme({ bpm: 132, root: 55, mode: [0, 2, 4, 5, 7, 9, 10], chords: [0, 6, 3, 0, 0, 6, 4, 0], wave: 'triangle', arp: '0424', bass: 'r.f.r.f.', drums: 'k.hhs.h.k.hks.hh',
+    lead: ['7.789-7-', '6.678-6-', '5-7-9-7-', '4---7---', 'b.ba9-7-', '8.8a8-6-', '8-9-b-8-', '7-7-7-..'] }),
+  marche: theme({ bpm: 108, root: 53, mode: [0, 2, 4, 6, 7, 9, 11], chords: [0, 1, 0, 4, 5, 1, 4, 0], wave: 'square', arp: '00204020', bass: 'r..fr.o.', drums: 'k..hs..hk.h.s.hh',
+    lead: ['4-..7.6.', '5-..8.6.', '7.6.4.2.', '4---..4.', '9-..7.5.', '8.7.6.5.', '6.4.6.8.', '7---....'] }),
+  cocon: theme({ bpm: 72, root: 50, mode: [0, 2, 4, 6, 7, 9, 11], chords: [0, 1, 0, 1, 5, 1, 3, 4], wave: 'sine', arp: '02470247', bass: 'r-------', drums: 'k.......k.......',
+    lead: ['0---2---', '1---3---', '2---4---', '3---5---', '4---7---', '5---8---', '7---9---', '8-------'] }),
+  eclosion: theme({ bpm: 116, root: 50, mode: [0, 2, 4, 6, 7, 9, 11], chords: [0, 4, 5, 3, 0, 4, 1, 0], wave: 'triangle', arp: '04740474', bass: 'r-r-f-o-', drums: 'k..hs.h.k.khs.hh',
+    lead: ['4.47--9-', 'b---8---', '9.9b--c-', 'a---7---', 'b.bc--b-', 'd---b---', 'c-b-9-8-', 'b-----..'] }),
+});
+export const TUNE_IDS = Object.freeze(Object.keys(TUNES));
 export const MARCH_IDS = Object.freeze(Object.keys(MARCHES));
 
 /** Scène musicale : `march` pour un combat, `stage` 0–3 pour l'orchestration de la cité. */
-export function makeScene({ place = 'city', march = null, night = false, stage = 3 }) {
+export function makeScene({ place = 'city', march = null, tune = null, night = false, stage = 3 }) {
   const region = Object.hasOwn(THEMES, place) ? place : 'city'; const fight = Object.hasOwn(MARCHES, march ?? '') ? march : null;
   const scene = { place: region, march: fight, night: !fight && night, stage: region === 'city' && !fight ? Math.max(0, Math.min(3, stage)) : 3 };
+  if (!fight && Object.hasOwn(TUNES, tune ?? '')) return { place: region, march: null, tune, night: false, stage: 3, key: `tune:${tune}` };
   return { ...scene, key: `${scene.march || 'calm'}:${region}:${scene.night ? 'night' : 'day'}:${scene.stage}` };
 }
 
@@ -43,7 +56,7 @@ const pitch = (piece, degree, shift = 0) => {
 
 /** Une mesure complète : { seconds, notes } ; `at` et `duration` en secondes depuis le début. */
 export function planBar(scene, bar) {
-  const piece = scene.march ? { ...THEMES[scene.place], lift: 12, ...MARCHES[scene.march] } : THEMES[scene.place];
+  const piece = scene.march ? { ...THEMES[scene.place], lift: 12, ...MARCHES[scene.march] } : scene.tune ? TUNES[scene.tune] : THEMES[scene.place];
   const beat = 60 / (piece.bpm * (scene.night ? .86 : 1)); const half = beat / 2; const seconds = beat * 4;
   const index = bar % 8; const chord = piece.chords[index]; const notes = [];
   const add = (layer, at, duration, frequency, wave, volume) => notes.push({ layer, at, duration, frequency, wave, volume });
@@ -87,6 +100,7 @@ export class ScorePlayer {
     gain.gain.value = 0; tone.type = 'lowpass'; tone.frequency.value = scene.night ? 1900 : scene.march ? 3600 : 2900;
     delay.delayTime.value = .34; feedback.gain.value = .34; wet.gain.value = scene.march ? .12 : .3;
     tone.connect(gain); tone.connect(delay); delay.connect(feedback); feedback.connect(delay); delay.connect(wet); wet.connect(gain); gain.connect(output);
+    if (scene.tune) this.bars.delete(scene.key); // un air de circonstance reprend toujours au début
     this.bus = { gain, tone }; this.key = scene.key; this.next = ctx.currentTime + .12;
   }
 

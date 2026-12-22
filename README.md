@@ -26,6 +26,8 @@ Ces ajouts sont jouables localement contre l’IA. Les services réseau, échang
 - **Gestes et musique** : le partenaire mange, dort, boude et joue ; une partition originale suit le lieu, la nuit et les combats.
 - **Cité vivante** : les habitants travaillent, se rencontrent, veillent et dorment ; fête, marché ou alerte tous les trois jours.
 - **Évolution mise en scène** : cocon, révélation et décor propre à chaque forme secrète.
+- **Amitiés et alliés** : quatorze histoires entre habitants ; un volontaire combat à tes côtés pendant les alertes.
+- **Épilogues** : la fin suit la ville que tu as choisie.
 - **Corps et voix** : poids, âges de la vie, et une voix synthétisée propre à chaque espèce.
 - **Quotidien** : bulles d'humeur, plats préférés, féliciter ou recadrer, trop-plein, dissonance, bivouac.
 - **Monde** : cueillette du jour, pêche, huit Errants liés aux heures, Faille profonde facultative, Codex illustré avec complétion.

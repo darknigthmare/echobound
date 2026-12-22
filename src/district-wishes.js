@@ -3,6 +3,7 @@
  * définitif, se voit devant son service et pèse sur toute la cité (refuge ou essor).
  */
 import { normalizeEvents } from './city-events.js';
+import { normalizeBonds } from './friendships.js';
 import { QUEST_IDS, getGoalProgress, payGoal } from './resident-quests.js';
 
 const option = (name, prop, thanks) => Object.freeze({ name, prop, thanks });
@@ -44,7 +45,7 @@ export const DISTRICT_SIDES = Object.freeze({
 export function normalizeDistrict(raw, questsDone) {
   const choices = {};
   for (const id of QUEST_IDS) if (questsDone.includes(id) && typeof raw?.choices?.[id] === 'string' && Object.hasOwn(DISTRICT_SIDES, raw.choices[id])) choices[id] = raw.choices[id];
-  return { accepted: QUEST_IDS.filter((id) => questsDone.includes(id) && !choices[id] && Array.isArray(raw?.accepted) && raw.accepted.includes(id)), choices, events: normalizeEvents(raw?.events) };
+  return { accepted: QUEST_IDS.filter((id) => questsDone.includes(id) && !choices[id] && Array.isArray(raw?.accepted) && raw.accepted.includes(id)), choices, events: normalizeEvents(raw?.events), bonds: normalizeBonds(raw?.bonds) };
 }
 
 /** status : absent tant que la première promesse n'est pas tenue, puis available, active, ready, done. */

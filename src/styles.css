@@ -208,7 +208,7 @@ button.primary { color: #071018; background: linear-gradient(135deg, var(--cyan)
 #starter-back { position: absolute; left: 18px; bottom: 18px; min-height: 44px; padding: 9px 12px; font-size: .58rem; }
 
 #ending-screen { background: radial-gradient(circle at 50% 30%, rgba(141,231,255,.17), rgba(3,5,11,.96) 70%); }
-.ending-card { width: min(650px, 88%); padding: clamp(24px, 5vw, 52px); border: 1px solid rgba(141,231,255,.25); background: rgba(6,9,18,.88); box-shadow: var(--shadow); }
+.ending-card { width: min(650px, 88%); max-height: calc(100% - 16px); overflow-y: auto; padding: clamp(24px, 5vw, 52px); border: 1px solid rgba(141,231,255,.25); background: rgba(6,9,18,.88); box-shadow: var(--shadow); }
 .ending-card h2 { margin: 8px 0 14px; color: var(--cyan); letter-spacing: .08em; }
 .ending-card p { color: var(--muted); line-height: 1.55; font-size: .78rem; }
 #ending-stats { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
@@ -510,3 +510,6 @@ body:has(#trial:not(.hidden)) #toast { visibility: hidden; }
 }
 
 body.in-cinema :is(#hud, #prompt, #toast, #touch-controls, #battle-ui) { visibility: hidden; }
+#ending-view { display: block; width: 100%; max-height: 24vh; object-fit: cover; object-position: 50% 100%; border: 1px solid var(--line); }
+#ending-copy { white-space: pre-line; }
+#dialogue:has(#dialogue-choices:not(:empty)) p { min-height: 0; margin: 10px 18px 8px; }

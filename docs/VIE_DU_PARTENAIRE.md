@@ -44,7 +44,7 @@ Le partenaire mange dans son assiette, dort (sous la tente en expédition), boud
 
 ## Musique
 
-`src/score.js` contient la partition : un thème par lieu, une version nocturne, et trois musiques de combat (affrontement, Gardien, Architecte) dans la tonalité du lieu. La cité gagne des instruments au 4e, au 8e et au 12e habitant. Le réglage Musique du menu s'applique.
+`src/score.js` contient la partition : un thème par lieu, une version nocturne, et trois musiques de combat (affrontement, Gardien, Architecte) dans la tonalité du lieu. La fête, le marché et les deux temps de l'évolution (cocon, éclosion) ont leur propre air. La cité gagne des instruments au 4e, au 8e et au 12e habitant. Le réglage Musique du menu s'applique.
 
 ## Journée des habitants
 
@@ -59,6 +59,16 @@ Tous les trois jours, dès trois habitants, le Journal annonce un événement (`
 | Fête des Lanternes | 17 h – 24 h | une heure ; faim −25, moral +14, lien +1,5, davantage avec les refuges |
 | Grand Marché | 8 h – 18 h | Bazar de −15 à −27 % selon l'essor, un lot du jour à 45 crédits |
 | Alerte aux portes | 19 h – 24 h | un combat ; la défaite ne coûte rien |
+
+Quatre intrus se relaient : Rôdeur (sans particularité), Voleuse (rapide, fragile), Colosse (épais, lent), Chœur (attaque spirituelle). Leur résistance suit ton niveau. Un habitant volontaire peut t'accompagner : il agit un tour sur deux pour frapper, protéger, soigner ou accorder le lien, avec 25 % d'effet en plus (sauf la garde) s'il a un ami en ville.
+
+## Amitiés
+
+Quatorze couples d'habitants ont une histoire en trois épisodes (`src/friendships.js`). Écoute-les lors de leurs rencontres, un épisode par jour et par couple. Le troisième scelle l'amitié : 40 crédits, un cœur au-dessus de leurs conversations et un souvenir dans l'épilogue.
+
+## Épilogues
+
+La fin suit les quartiers choisis (`src/epilogues.js`) : **La Cité qui veille** (refuge), **La Cité qui appelle** (essor), **La Cité aux deux portes** (équilibre), ou la fin d'origine avec moins de trois choix. Elle a son texte et son image, et cite deux amitiés.
 
 ## Cinématique d'évolution
 
@@ -86,4 +96,4 @@ Quinze timbres, un par famille, déclinés par le nom de chaque espèce : appel,
 
 ## Données
 
-Tout tient dans une seule clé de sauvegarde, `companion`, à schéma fermé (`src/companion-life.js`). Les parties antérieures la reçoivent vide. La mise de la Faille est recalculée depuis le palier au chargement. `tests/companion.test.mjs`, `tests/partner-growth.test.mjs`, `tests/living-city.test.mjs` et `tests/city-days.test.mjs` couvrent règles, accès, sauvegarde, interruption et dessin des menus.
+Tout tient dans une seule clé de sauvegarde, `companion`, à schéma fermé (`src/companion-life.js`). Les parties antérieures la reçoivent vide. La mise de la Faille est recalculée depuis le palier au chargement. `tests/companion.test.mjs`, `tests/partner-growth.test.mjs`, `tests/living-city.test.mjs`, `tests/city-days.test.mjs` et `tests/city-bonds.test.mjs` couvrent règles, accès, sauvegarde, interruption et dessin des menus.
