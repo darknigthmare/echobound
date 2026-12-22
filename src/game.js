@@ -7,7 +7,7 @@ import {
 } from './techniques.js';
 import { describeRift, getRiftBank, getRiftTrophy } from './deep-rift.js';
 import { createTrial, pressTrial, updateTrial } from './timing-trial.js';
-import { drawForage, drawMood, drawShore } from './companion-art.js';
+import { drawForage, drawMood, drawPromiseLantern, drawRequest, drawShore } from './companion-art.js';
 import { WANDERERS, formatHours, getWanderers } from './wanderers.js';
 import {
   consumeGuard,
@@ -123,6 +123,10 @@ import {
   readPresentation,
 } from './presentation-settings.js';
 import { WeatherAudio } from './weather-audio.js';
+import { planCry } from './creature-voice.js';
+import { getCurrentStep, recordStep } from './first-steps.js';
+import { EFFORT, MEAL_WEIGHT, getBuild, getCoat, getIdealWeight, getInheritance, getLifeAge, shiftWeight, WEIGHT_LIMITS } from './partner-body.js';
+import { QUEST_IDS, RESIDENT_QUESTS, acceptQuest, completeQuest, getQuestStatus } from './resident-quests.js';
 import {
   SAVE_VALUE_LIMITS,
   boundedInteger,
@@ -300,6 +304,7 @@ import {
     clockText: document.getElementById('clock-text'),
     cityText: document.getElementById('city-text'),
     objectiveText: document.getElementById('objective-text'),
+    guideText: document.getElementById('guide-text'),
     prompt: document.getElementById('prompt'),
     promptKey: document.getElementById('prompt-key'),
     promptText: document.getElementById('prompt-text'),
@@ -811,6 +816,7 @@ import {
     { id: 'wanderers', name: 'VEILLEUR DES HEURES', text: 'Vaincre les huit Errants.', test: (g) => WANDERERS.every(({ id }) => g.state.wins[id] > 0) },
     { id: 'angler', name: 'LIGNE CLAIRE', text: 'Pêcher les dix espèces de Nox Arca et des régions.', test: (g) => Object.keys(g.state.companion.forage.fish).length >= FISH.length },
     { id: 'deep_rift', name: 'SOUS LE DERNIER PALIER', text: 'Franchir le dixième palier de la Faille profonde.', test: (g) => g.state.companion.rift.best >= 10 },
+    { id: 'promises', name: 'DOUZE PROMESSES TENUES', text: 'Répondre à la demande de chaque habitant.', test: (g) => g.state.companion.quests.done.length >= QUEST_IDS.length },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -845,6 +851,7 @@ import {
         fatigue: 8,
         careMistakes: 0,
         ageDays: 1,
+        weight: getIdealWeight(1),
         rebirths: 0,
         evolutions: [starter.formId],
       },
@@ -1073,7 +1080,27 @@ import {
       if (level > 0) this.tone(freq, duration, type, volume * level, slide);
     }
 
-    play(name) {
+    /** Synthèse FM filtrée d'une voix d'Écho ; suit le volume des effets. */
+    cry(plan) {
+      const level = this.presentation.effects / 100;
+      if (level <= 0 || this.muted) return;
+      this.ensure();
+      if (!this.ctx) return;
+      const start = this.ctx.currentTime + .01;
+      for (const note of plan) {
+        const at = start + note.at; const end = at + note.duration;
+        const carrier = this.ctx.createOscillator(); const grain = this.ctx.createOscillator(); const depth = this.ctx.createGain(); const filter = this.ctx.createBiquadFilter(); const gain = this.ctx.createGain();
+        carrier.type = note.type; carrier.frequency.setValueAtTime(note.from, at); carrier.frequency.exponentialRampToValueAtTime(note.to, end);
+        grain.frequency.setValueAtTime(note.from * note.ratio, at); depth.gain.setValueAtTime(note.from * note.depth, at); depth.gain.exponentialRampToValueAtTime(Math.max(.01, note.from * note.depth * .2), end);
+        filter.type = 'lowpass'; filter.Q.value = 3; filter.frequency.setValueAtTime(note.tone * 1.5, at); filter.frequency.exponentialRampToValueAtTime(note.tone * .6, end);
+        gain.gain.setValueAtTime(.0001, at); gain.gain.exponentialRampToValueAtTime(Math.max(.0002, note.volume * level), at + Math.min(.03, note.duration * .25)); gain.gain.exponentialRampToValueAtTime(.0001, end);
+        grain.connect(depth); depth.connect(carrier.frequency); carrier.connect(filter); filter.connect(gain); gain.connect(this.master);
+        carrier.start(at); grain.start(at); carrier.stop(end + .02); grain.stop(end + .02);
+      }
+    }
+
+    play(name, detail) {
+      if (name === 'cry') { this.cry(detail); return; }
       const sounds = {
         ui: () => this.effect(620, 0.055, 'square', 0.07, 80),
         cancel: () => this.effect(280, 0.07, 'triangle', 0.08, -80),
@@ -1452,7 +1479,7 @@ import {
         && Object.keys(candidate).every((key) => SAVE_ROOT_KEYS.has(key));
       const partnerNumbers = [
         'level', 'xp', 'maxHp', 'hp', 'maxMp', 'mp', 'power', 'guard', 'spirit', 'speed',
-        'bond', 'discipline', 'morale', 'hunger', 'fatigue', 'careMistakes', 'ageDays', 'rebirths',
+        'bond', 'discipline', 'morale', 'hunger', 'fatigue', 'careMistakes', 'ageDays', 'rebirths', 'weight',
       ];
       const rootNumbers = [
         'createdAt', 'savedAt', 'playSeconds', 'credits', 'timeMinutes', 'lastSleepDay',
@@ -1654,12 +1681,14 @@ import {
           fatigue: boundedNumber(sourcePartner.fatigue, base.partner.fatigue, { min: 0, max: 100 }),
           careMistakes: boundedInteger(sourcePartner.careMistakes, base.partner.careMistakes, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
           ageDays: boundedInteger(sourcePartner.ageDays, base.partner.ageDays, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
+          weight: boundedNumber(sourcePartner.weight, getIdealWeight(FORMS[sourcePartner.formId]?.stage), WEIGHT_LIMITS),
           rebirths: boundedInteger(sourcePartner.rebirths, base.partner.rebirths, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
           evolutions: uniqueKnown(sourcePartner.evolutions, (formId) => typeof formId === 'string' && hasOwn(FORMS, formId), Object.keys(FORMS).length),
         },
         partnerCare: reconcileCareState(sourcePartner, normalizeCareState(parsed.partnerCare)),
         arenaCups: normalizeArenaCupState(parsed.arenaCups),
-        companion: normalizeCompanion(parsed.companion),
+        // Une partie commencée avant le guide n'a pas besoin des premiers pas.
+        companion: normalizeCompanion(parsed.companion, { veteran: recruited.length > 0 || boolFlags.combatTutorialSeen === true }),
         credits: boundedInteger(parsed.credits, base.credits, { min: 0, max: SAVE_VALUE_LIMITS.counter }),
         inventory,
         recruited,
@@ -2432,6 +2461,25 @@ import {
       }
     }
 
+    /** Le partenaire parle par sa forme ; son nom reste sa signature d'une forme à l'autre. */
+    partnerCry(mood) {
+      const p = this.state.partner; const form = FORMS[p.formId];
+      this.audio.play('cry', planCry(form?.style, p.name, { mood, stage: form?.stage }));
+    }
+
+    enemyCry(enemy, mood) {
+      this.audio.play('cry', planCry(enemy.style, enemy.name, { mood, stage: enemy.boss || enemy.defeatFlag ? 3 : enemy.level > 5 ? 2 : 1 }));
+    }
+
+    /** Ne sauvegarde pas : l'action en cours enregistre son résultat complet, jamais une étape intermédiaire. */
+    noteStep(id) {
+      const { guide } = this.state.companion; const result = recordStep(guide, id);
+      if (!result) return;
+      this.audio.play('lantern');
+      if (result === 'finished') { this.state.inventory.bivouac += 1; this.toast('Premiers pas terminés. La route est à toi. +1 Tente d’écho.', 4600); }
+      this.updateHud();
+    }
+
     getPatrols(map) {
       return [...(map.patrols || []), ...getWanderers(map.id, this.state.timeMinutes)];
     }
@@ -2474,6 +2522,7 @@ import {
       const favourite = favouriteFood(FORMS[this.state.partner.formId]?.style) === spot.item;
       this.audio.play('lantern'); this.spawnParticles(spot.x, spot.y, '#b9ffb0', 14, 60);
       this.toast(`${ITEMS[spot.item].name} ramassée${favourite ? ` · ${this.state.partner.name} la réclame déjà !` : '.'}`, 2400);
+      this.noteStep('forage');
       this.saveGame(false);
     }
 
@@ -2483,7 +2532,7 @@ import {
         const region = getMapRegionId(this.state.map); const night = getSun(this.state.timeMinutes).daylight < .4;
         this.advanceTime(20);
         const caught = catchFish(region, hits ?? 1, forage.casts, night);
-        forage.casts += 1;
+        forage.casts += 1; this.noteStep('fish');
         if (!caught) this.toast('La ligne revient vide. L’eau se referme sans rancune.', 2600);
         else {
           const first = !forage.fish[caught.id];
@@ -2572,6 +2621,7 @@ import {
       this.arrival = { time: 0, title: map.name, subtitle: sectorLabel, line: map.ambience || '' };
       this.announce(`${map.name}. ${sectorLabel}`);
       const rare = getWanderers(map.id, this.state.timeMinutes).find(({ id }) => this.isPatrolActive(id));
+      if (rare) this.enemyCry(rare, 'call');
       if (rare) this.toast(`Présence rare : ${rare.name}. ${rare.text}`, 4600);
       this.saveGame(false);
       if (map.region && !this.state.flags.expeditionTutorialSeen) {
@@ -2960,11 +3010,12 @@ import {
       this.state.recruited.push(id);
       this.state.inventory.ration += 1;
       const finalGateOpened = this.checkRegionUnlocks(false);
+      this.noteStep('recruit');
       this.checkAchievements();
       if (!deferSave) this.saveGame(false);
       // La présentation est facultative : quitter pendant le récit ne perd aucun service ni accès.
       const present = () => {
-        this.audio.play('recruit');
+        this.audio.play('recruit'); this.enemyCry(resident, 'joy');
         this.flash = 1;
         const welcome = getWelcome(id, this.state.recruited);
         this.showDialogue(resident.name, [
@@ -3158,10 +3209,14 @@ import {
         life.dissonant = true;
         this.toast('Un besoin est resté urgent trop longtemps : la dissonance gagne ton partenaire. Nourris-le, repose-le, puis soigne-le.', 5200);
       }
+      const mood = getMood(p, life, this.state.timeMinutes)?.id; const need = ['ill', 'charge', 'hungry', 'tired'].includes(mood) ? mood : null;
+      if (need && need !== this.lastNeed) this.partnerCry('sad');
+      this.lastNeed = need;
       const currentDay = formatTime(this.state.timeMinutes).day;
       if (currentDay > previousDay) {
         p.ageDays = Math.min(SAVE_VALUE_LIMITS.stat, p.ageDays + currentDay - previousDay);
         if (p.ageDays === 10) this.toast('Ton partenaire atteint la maturité. Le Cœur peut désormais préparer une renaissance volontaire.', 4200);
+        if (p.ageDays >= 20 && p.ageDays - (currentDay - previousDay) < 20) this.toast(`${p.name} entre dans son crépuscule. Il se fatigue plus vite, mais une renaissance transmettrait davantage.`, 5200);
       }
     }
 
@@ -3324,7 +3379,7 @@ import {
       const objective = this.getObjective();
       const signature = [
         this.mode, p.name, p.formId, Math.ceil(p.hp), p.maxHp, Math.ceil(p.mp), p.maxMp,
-        p.level, Math.round(p.bond), need, needSeverity, Math.round(p.hunger), Math.round(p.fatigue), mapName, clock, this.getCityScore(), cityRank.level, objective,
+        p.level, this.state.companion.guide.done.length, this.state.companion.guide.off, Math.round(p.bond), need, needSeverity, Math.round(p.hunger), Math.round(p.fatigue), mapName, clock, this.getCityScore(), cityRank.level, objective,
       ].join('|');
       if (signature === this.lastHudSignature) return;
       this.lastHudSignature = signature;
@@ -3344,6 +3399,9 @@ import {
       DOM.clockText.textContent = clock;
       DOM.cityText.textContent = `Cité ${this.getCityScore()} · Rang ${cityRank.level}`;
       DOM.objectiveText.textContent = objective;
+      const step = getCurrentStep(this.state.companion.guide);
+      DOM.guideText.classList.toggle('hidden', !step);
+      if (step) DOM.guideText.textContent = `Premiers pas ${step.number}/${step.total} · ${step.text}${step.key && !this.prefer30Fps ? ` (${step.key})` : ''}`;
     }
 
     getObjective() {
@@ -3400,12 +3458,13 @@ import {
       let evolutionHint = forecastForm
         ? `${evolution.pathName} vers ${forecastForm.name} · niveau ${evolution.requiredLevel} requis · stabilité des soins ${Math.round(evolution.care.stability)} %.`
         : 'Aucune évolution disponible pour cette forme.';
-      if (stage >= 3) evolutionHint = 'Forme finale atteinte. Une renaissance volontaire après 10 jours transmettra une part des statistiques.';
+      if (stage >= 3) evolutionHint = 'Forme finale atteinte. Une renaissance volontaire après 10 jours transmet 28 % des aptitudes gagnées, jusqu’à 40 % avec l’âge.';
       DOM.menuContent.innerHTML = `
         <div class="menu-grid">
           <article class="data-card">
             <h3>${escapeHtml(p.name)} · ${escapeHtml(form?.name || p.formId)}</h3>
             <p>Stade ${stage} · Âge ${p.ageDays} jour(s) · Renaissance ${p.rebirths}</p>
+            <p><strong>${getLifeAge(p.ageDays).name}</strong> · ${getLifeAge(p.ageDays).text}</p>
             <div class="stat-row"><span>Niveau</span><b>${p.level}</b></div>
             <div class="stat-row"><span>Expérience</span><b>${p.xp} / ${nextXp}</b></div>
             <div class="stat-row"><span>PV / PE</span><b>${Math.ceil(p.hp)}/${p.maxHp} · ${Math.ceil(p.mp)}/${p.maxMp}</b></div>
@@ -3478,13 +3537,15 @@ import {
 
     renderPartnerLife() {
       const p = this.state.partner; const { life } = this.state.companion; const mood = getMood(p, life, this.state.timeMinutes);
-      const favourite = favouriteFood(FORMS[p.formId]?.style); const proper = this.state.map === 'city' || Boolean(MAPS[this.state.map]?.sanctuary);
+      const favourite = favouriteFood(FORMS[p.formId]?.style); const proper = this.state.map === 'city' || Boolean(MAPS[this.state.map]?.sanctuary); const build = getBuild(p.weight, FORMS[p.formId]?.stage);
       const foods = Object.keys(FOODS).filter((id) => id !== 'ration' && this.state.inventory[id] > 0)
         .map((id) => `<button data-menu-action="use-item" data-item="${id}" ${p.hunger < 8 ? 'disabled' : ''}>${ITEMS[id].name} · ${this.state.inventory[id]}<small>−${FOODS[id].hunger} faim${id === favourite ? ' · PLAT PRÉFÉRÉ' : ''}</small></button>`).join('');
       return `<section class="partner-guide" aria-labelledby="partner-life-heading">
         <h3 id="partner-life-heading">VIVRE ENSEMBLE</h3>
         <p><strong>${mood ? escapeHtml(mood.text) : 'Il marche à tes côtés, attentif et calme.'}</strong> Plat préféré de cette forme : ${favourite ? ITEMS[favourite].name : 'aucun'}.</p>
         <div class="stat-row"><span>Trop-plein d’écho</span><b>${Math.round(life.charge)} / 100</b></div>
+        <div class="stat-row"><span>Poids</span><b>${p.weight.toFixed(1)} · ${build.name}</b></div>
+        <p>Repère de cette forme : ${getIdealWeight(FORMS[p.formId]?.stage)}. ${build.text} Les repas l’alourdissent, surtout rations et racines ; combats et entraînement l’affinent.</p>
         <div class="care-actions">
           <button data-menu-action="praise">Féliciter<small>Juste après une victoire, un plat aimé, un effort</small></button>
           <button data-menu-action="scold">Recadrer<small>Juste après un refus ou un accident</small></button>
@@ -3598,6 +3659,7 @@ import {
           <p>Chaque région se traverse en cinq secteurs. Les lieux se révèlent à votre passage ; les victoires distinctes ouvrent les sceaux. Un raccourci ouvert reste disponible pour le retour.</p>
           ${mapInfo.filter((map) => map.id !== 'void' && map.unlocked).map((map) => this.renderExpeditionAtlas(map.id, currentRegion === map.id)).join('')}
         </section>
+        ${this.renderQuestJournal()}
         ${this.renderChronicleJournal()}
         ${cycle.cycleCount ? `<article class="data-card" style="margin-bottom:12px"><h3>CYCLE ${cycle.cycleCount} · ${cycle.lawName}</h3><p>Opposition +${cycle.enemyLevelBonus} niveaux au maximum · récompenses et pression plafonnées. Anomalies : ${anomalyNames.length ? anomalyNames.join(' · ') : 'aucune'}.</p></article>` : ''}
         <article class="data-card" style="margin-bottom:12px">
@@ -3706,6 +3768,7 @@ import {
         ['Échos enfouis', countSecrets(state.flags), SECRET_COUNT],
         ['Chroniques', CHRONICLE_IDS.filter((id) => state.chronicleProgress[id] === MAX_CHRONICLE_PROGRESS).length, CHRONICLE_IDS.length],
         ['Projets', state.cityProjects.length, Object.keys(CITY_PROJECTS).length],
+        ['Promesses', state.companion.quests.done.length, QUEST_IDS.length],
         ['Coupes', Object.keys(ARENA_CUPS).filter((id) => state.arenaCups.completed[id]).length, Object.keys(ARENA_CUPS).length],
         ['Formes', state.partner.evolutions.length, Object.keys(FORMS).length],
         ['Espèces', species.filter(({ wins }) => wins > 0).length, species.length],
@@ -3731,7 +3794,7 @@ import {
       const cards = species.map((enemy) => {
         const known = enemy.wins > 0; const rank = enemy.wins >= 10 ? 'or' : enemy.wins >= 4 ? 'argent' : 'bronze';
         const where = enemy.wanderer ? `Errant · ${formatHours(enemy)} · ${enemy.place}` : enemy.defeatFlag ? `Gardien · ${enemy.place}` : enemy.place;
-        return `<article class="echo-card ${known ? `rank-${rank}` : 'locked'}"><canvas width="192" height="160" data-style="${enemy.style}" data-color="${enemy.color}" data-stage="${enemy.defeatFlag ? 3 : enemy.level > 5 ? 2 : 1}" aria-hidden="true"></canvas><strong>${known ? enemy.name : 'ÉCHO NON IDENTIFIÉ'}</strong><small>${known || enemy.wanderer ? where : 'À rencontrer et à vaincre.'}${known ? ` · Niv. ${enemy.level}` : ''}</small><em>${known ? `${enemy.wins} victoire(s) · ${rank}` : enemy.wanderer ? 'PRÉSENCE RARE' : '—'}</em></article>`;
+        return `<article class="echo-card ${known ? `rank-${rank}` : 'locked'}"><canvas width="192" height="160" data-style="${enemy.style}" data-color="${enemy.color}" data-stage="${enemy.defeatFlag ? 3 : enemy.level > 5 ? 2 : 1}" aria-hidden="true"></canvas><strong>${known ? enemy.name : 'ÉCHO NON IDENTIFIÉ'}</strong><small>${known || enemy.wanderer ? where : 'À rencontrer et à vaincre.'}${known ? ` · Niv. ${enemy.level}` : ''}</small><em>${known ? `${enemy.wins} victoire(s) · ${rank}` : enemy.wanderer ? 'PRÉSENCE RARE' : '—'}</em>${known ? `<button data-menu-action="listen:${species.indexOf(enemy)}" aria-label="Écouter ${enemy.name}">♪ VOIX</button>` : ''}</article>`;
       }).join('');
       const fishRows = FISH.map((entry) => `<article class="data-card codex-entry ${fish[entry.id] ? '' : 'locked'}"><h3>${fish[entry.id] ? entry.name : 'EAU TROUBLE'}</h3><p>${fish[entry.id] ? `${entry.text} Prises : ${fish[entry.id]}.` : `${entry.region === 'city' ? 'Nox Arca' : WORLD_LAYOUTS[entry.region].name}${entry.night ? ' · la nuit' : ''} · ${['geste simple', 'deux ferrages justes', 'trois ferrages justes'][entry.rarity]}`}</p></article>`).join('');
       const formRows = Object.entries(FORMS).map(([id, form]) => {
@@ -3773,6 +3836,7 @@ import {
           <button data-menu-action="toggle-contrast">${this.state.settings.highContrast ? 'CONTRASTE NORMAL' : 'CONTRASTE RENFORCÉ'}</button>
           <button data-menu-action="toggle-large-text">${this.state.settings.largeText ? 'TAILLE DE TEXTE NORMALE' : 'AGRANDIR LE TEXTE'}</button>
           ${PRESENTATION_OPTIONS.map((key) => `<button data-menu-action="presentation:${key}">${describePresentation(this.audio.presentation, key)}</button>`).join('')}
+          ${this.state.companion.guide.off || getCurrentStep(this.state.companion.guide) ? `<button data-menu-action="toggle-guide">${this.state.companion.guide.off ? 'REPRENDRE LES PREMIERS PAS' : 'MASQUER LES PREMIERS PAS'}</button>` : ''}
           <button data-menu-action="fullscreen">PLEIN ÉCRAN</button>
           ${this.state.finalBossDefeated ? '<button data-menu-action="new-cycle">CHOISIR UN NOUVEAU CYCLE +</button>' : ''}
           <button data-menu-action="return-title">RETOUR À L’ÉCRAN TITRE</button>
@@ -3815,6 +3879,13 @@ import {
             || DOM.menuContent.querySelector('button:not(:disabled)')
             || DOM.menuTabs.querySelector('.active'))?.focus();
         });
+      } else if (action.startsWith('listen:')) {
+        const enemy = this.getSpecies()[Number(action.slice(7))];
+        if (enemy) this.enemyCry(enemy, 'call');
+        this.noteStep('codex'); this.saveGame(false);
+      } else if (action === 'toggle-guide') {
+        const { guide } = this.state.companion; guide.off = !guide.off;
+        this.updateHud(); this.renderMenu(); this.saveGame(false); this.focusMenuAction(action);
       } else if (action === 'praise' || action === 'scold') {
         this.speakToPartner(action); this.renderMenu(); this.focusMenuAction(action);
       } else if (action === 'relieve') {
@@ -3891,6 +3962,7 @@ import {
       if (hasOwn(FOODS, id)) {
         const meal = eat(p, life, id, FORMS[p.formId]?.style);
         if (!meal) { this.toast(`${p.name} n’a pas faim et détourne la tête.`); return false; }
+        shiftWeight(p, MEAL_WEIGHT[id]); this.partnerCry(meal.favourite ? 'joy' : 'call'); this.noteStep('feed');
         note = meal.favourite ? `${p.name} se régale : son plat préféré !` : `${p.name} a mangé.`;
       } else if (id === 'bivouac') {
         if (!this.pitchTent()) return false;
@@ -3936,6 +4008,8 @@ import {
       const p = this.state.partner;
       const { kind } = talk(p, this.state.companion.life, tone, this.state.timeMinutes);
       const praise = tone === 'praise';
+      if (kind !== 'quiet') this.partnerCry(praise ? 'joy' : 'sad');
+      if (praise) this.noteStep('praise');
       this.toast({
         quiet: `${p.name} a déjà entendu tes mots. Laisse passer un peu de temps.`,
         right: praise ? `${p.name} rayonne. +3 lien, +5 moral.` : `${p.name} comprend. +5 discipline, −2 moral.`,
@@ -4114,15 +4188,49 @@ import {
         html += this.serviceButton('security-drill', 'Simulation d’invasion', 'Combat d’élite contre une sentinelle. Récompense élevée, aucune perte de crédits.', 'ENTRAÎNEMENT');
         html += this.serviceButton('travel:void', 'Ouvrir la Porte du Néant', 'Accès direct au territoire de l’Architecte Pâle.', this.canEnterVoid() ? 'DISPONIBLE' : '100 CITÉ + 4 ÉCLATS', !this.canEnterVoid());
       }
+      html += this.renderQuestService(type);
       const chronicle = getChronicleByService(type);
       if (chronicle) html += this.renderChronicleService(chronicle);
       html += '</div>';
       DOM.serviceContent.innerHTML = html;
     }
 
+    renderQuestService(type) {
+      const id = QUEST_IDS.find((entry) => RESIDENTS[entry].service === type);
+      if (!id) return '';
+      const { title, goal, thanks, reward } = RESIDENT_QUESTS[id]; const { status, have, total } = getQuestStatus(id, this.state);
+      if (status === 'absent') return '';
+      const divider = '<div class="service-divider" aria-hidden="true"></div>'; const prize = this.formatCupReward({ credits: reward.credits, inventory: reward.items });
+      if (status === 'available') return divider + this.serviceButton(`quest:accept:${id}`, `Demande · ${title}`, `${RESIDENTS[id].name} voudrait te parler.`, 'ÉCOUTER');
+      if (status === 'done') return divider + this.serviceButton('noop', `Promesse tenue · ${title}`, `« ${thanks} »`, 'UNE LANTERNE BRÛLE À SA PORTE', true);
+      return divider + this.serviceButton(`quest:complete:${id}`, `Demande · ${title}`, `${goal.text}. Récompense : ${prize}.`, status === 'ready' ? 'TENIR LA PROMESSE' : `${have}/${total}`, status !== 'ready');
+    }
+
+    handleQuest(operation, id) {
+      if (!Object.hasOwn(RESIDENT_QUESTS, id) || this.state.map !== 'city' || RESIDENTS[id].service !== this.serviceType) return;
+      const { name, service } = RESIDENTS[id]; const { ask, goal, thanks, reward, title } = RESIDENT_QUESTS[id];
+      const back = () => this.openService(service, name);
+      if (operation === 'accept' && acceptQuest(id, this.state)) {
+        this.noteStep('promise'); this.saveGame(false); this.enemyCry(RESIDENTS[id], 'call');
+        this.showDialogue(name, [`« ${ask} »`, `Demande acceptée : ${title}. ${goal.text}. Le Journal garde la liste de tes promesses.`], back);
+      } else if (operation === 'complete' && completeQuest(id, this.state, SAVE_VALUE_LIMITS.counter)) {
+        this.state.partner.bond = clamp(this.state.partner.bond + 2, 0, 100);
+        this.checkAchievements(); this.saveGame(false); this.audio.play('recruit'); this.enemyCry(RESIDENTS[id], 'joy');
+        this.showDialogue(name, [`« ${thanks} »`, `Promesse tenue. +${this.formatCupReward({ credits: reward.credits, inventory: reward.items })}, +2 lien. Une lanterne s’allume devant : ${BUILDINGS[RESIDENTS[id].building].label}.`], back);
+      }
+      this.updateHud();
+    }
+
+    renderQuestJournal() {
+      const entries = QUEST_IDS.map((id) => ({ id, ...getQuestStatus(id, this.state) })).filter(({ status }) => status !== 'absent');
+      const labels = { available: 'À ÉCOUTER EN CITÉ', active: 'EN COURS', ready: 'À RENDRE EN CITÉ', done: 'TENUE' };
+      const cards = entries.map(({ id, status, have, total }) => `<article class="data-card"><h3>${RESIDENT_QUESTS[id].title}</h3><p>${RESIDENTS[id].name}${status === 'available' ? '' : ` · ${RESIDENT_QUESTS[id].goal.text}`}</p><span class="badge ${status === 'done' ? 'ok' : ''}">${labels[status]}${status === 'active' ? ` ${have}/${total}` : ''}</span></article>`).join('');
+      return `<section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+    }
+
     formatCupReward(reward) {
       return [
-        `${reward.credits} crédits`,
+        ...(reward.credits ? [`${reward.credits} crédits`] : []),
         ...Object.entries(reward.inventory).map(([id, count]) => `${count} × ${ITEMS[id]?.name || id}`),
       ].join(' · ');
     }
@@ -4201,6 +4309,7 @@ import {
         else if (action.startsWith('cup:start:')) this.enterArenaCup(action.slice('cup:start:'.length));
         return;
       }
+      if (action.startsWith('quest:')) { const [, operation, id] = action.split(':'); this.handleQuest(operation, id); return; }
       if (action.startsWith('chronicle:')) {
         const [, operation, chronicleId, choiceId] = action.split(':');
         if (operation === 'start') this.beginChronicle(chronicleId);
@@ -4220,7 +4329,7 @@ import {
         this.advanceTime(untilMorning, false, { resting: true });
         this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
         p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; life.charge = 0; life.dissonant = false; if (late) p.discipline = clamp(p.discipline + 1, 0, 100); p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
-        this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.');
+        this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.'); this.noteStep('sleep');
       } else if (action === 'wait') {
         this.advanceTime(180);
         this.toast(`Trois heures ont passé. ${this.getWeather().name} sur Nox Arca.`);
@@ -4284,7 +4393,7 @@ import {
         const cost = 28 + this.state.trainingLevel * 4;
         if (p.fatigue >= 88) this.toast('Ton partenaire est trop fatigué.');
         else if (this.spendCredits(cost)) {
-          p[stat] += 2 + bonus; if (stat === 'guard') { p.maxHp += 5; p.hp += 5; } if (stat === 'spirit') { p.maxMp += 4; p.mp += 4; }
+          p[stat] += 2 + bonus; shiftWeight(p, EFFORT.training); if (stat === 'guard') { p.maxHp += 5; p.hp += 5; } if (stat === 'spirit') { p.maxMp += 4; p.mp += 4; }
           p.fatigue = clamp(p.fatigue + 18, 0, 100); p.hunger = clamp(p.hunger + 8, 0, 100); p.discipline = clamp(p.discipline + 2, 0, 100); this.advanceTime(120); this.state.trainingLevel += 1; this.audio.play('skill'); this.checkEvolution();
         }
       } else if (action.startsWith('track:')) {
@@ -4384,15 +4493,16 @@ import {
     }
 
     confirmRebirth() {
-      const accepted = window.confirm('La renaissance ramène le partenaire au niveau 1 et au stade I, tout en transmettant une partie de ses statistiques. La ville et les objets restent intacts. Continuer ?');
+      const accepted = window.confirm('La renaissance ramène le partenaire au niveau 1 et au stade I, tout en transmettant une partie de ses statistiques, davantage s’il est âgé. La ville et les objets restent intacts. Continuer ?');
       if (!accepted) return;
       const p = this.state.partner;
       const starter = STARTERS.find((entry) => entry.id === p.starter) || STARTERS[0];
+      const share = getInheritance(p.ageDays);
       const bonus = {
-        power: Math.floor(Math.max(0, p.power - starter.stats.power) * .28),
-        guard: Math.floor(Math.max(0, p.guard - starter.stats.guard) * .28),
-        spirit: Math.floor(Math.max(0, p.spirit - starter.stats.spirit) * .28),
-        speed: Math.floor(Math.max(0, p.speed - starter.stats.speed) * .28),
+        power: Math.floor(Math.max(0, p.power - starter.stats.power) * share),
+        guard: Math.floor(Math.max(0, p.guard - starter.stats.guard) * share),
+        spirit: Math.floor(Math.max(0, p.spirit - starter.stats.spirit) * share),
+        speed: Math.floor(Math.max(0, p.speed - starter.stats.speed) * share),
       };
       const previousName = p.name;
       const rebirths = p.rebirths + 1;
@@ -4424,7 +4534,6 @@ import {
         this.state.flags.combatTutorialSeen = true;
         this.showDialogue('PROTOCOLE DU LIEN', [
           'Un combat se gagne en donnant des ordres, pas en contrôlant directement votre partenaire. Attaquer, Technique, Défendre, Encourager et Soin ont chacun un rôle ; les touches 1 à 6 les sélectionnent aussi.',
-          'Tu peux aussi lui faire confiance : en mode INSTINCT, il agit seul selon ta consigne et tu restes libre d’intervenir. Appuyer au moment de l’impact accorde votre lien ou amortit le coup reçu. Un Écho souvent observé finit par transmettre sa technique.',
           'La faim, la fatigue, le moral, la discipline et le lien influencent l’obéissance. Chaque échange remplit la Synchronisation : à 100 %, l’Unisson déclenche un pouvoir propre à la forme actuelle.',
           'Quitter un combat reprend au point enregistré avant l’affrontement, avec les PV, PE et objets d’entrée. Aucune récompense n’est accordée avant une victoire résolue.',
         ], () => {
@@ -4462,10 +4571,13 @@ import {
           ? `${ARENA_CUPS[enemy.arenaCupId].name} · Manche ${enemy.arenaCupRound + 1}/3 · ${enemy.name}`
           : enemy.rift ? `Palier ${enemy.rift} · ${enemy.riftLaw} · ${enemy.name}` : `${enemy.name} bloque le passage.`,
       };
+      const { guide } = this.state.companion;
+      if (!guide.off && guide.done.includes('victory') && !guide.done.includes('instinct')) this.battle.log = 'Nouveau : INSTINCT le laisse agir seul. SOUTENIR, au moment de l’impact, accorde votre lien.';
       this.gamepadCommandIndex = 0;
       DOM.battleUi.classList.remove('hidden');
       this.buildBattleCommands();
       this.updateBattleUi();
+      this.enemyCry(enemy, 'call');
       this.fade = .45;
       this.fadeColor = enemy.color;
     }
@@ -4492,7 +4604,9 @@ import {
     }
 
     renderTactics() {
-      const { instinct, stance } = this.state.companion.techniques;
+      const { techniques: { instinct, stance }, guide } = this.state.companion;
+      // Les consignes n'apparaissent qu'après une première victoire guidée.
+      DOM.battleTactics.classList.toggle('hidden', !guide.off && !guide.done.includes('victory'));
       DOM.battleTactics.innerHTML = `
         <button type="button" data-tactic="instinct" aria-pressed="${instinct}"><kbd>R</kbd>${instinct ? 'INSTINCT' : 'ORDRES'}</button>
         <button type="button" data-tactic="stance" title="${STANCES[stance].text}"><kbd>T</kbd>${STANCES[stance].name}</button>
@@ -4503,6 +4617,7 @@ import {
       const tactics = this.state.companion.techniques;
       if (kind === 'instinct') tactics.instinct = !tactics.instinct; else tactics.stance = nextStance(tactics.stance);
       if (this.battle) this.battle.instinctTimer = 0;
+      if (tactics.instinct) this.noteStep('instinct');
       this.audio.play('ui'); this.renderTactics();
       this.announce(kind === 'instinct' ? (tactics.instinct ? 'Mode instinct : le partenaire agit seul.' : 'Mode ordres.') : `Consigne ${STANCES[tactics.stance].name}. ${STANCES[tactics.stance].text}`);
     }
@@ -4703,7 +4818,7 @@ import {
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
         const damage = this.calculateDamage(p, b.enemy, edge, false, enemyWasGuarding);
         damageResult = resolveFinalBossDamage(b.enemy, damage.amount);
-        b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = damage.critical ? .5 : .25; this.audio.play('hit');
+        b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = damage.critical ? .5 : .25; this.audio.play('hit'); this.enemyCry(b.enemy, 'hurt');
         this.pushBattleEffect('enemy', { text: damage.amount, critical: damage.critical, color: form.color });
         this.spawnParticles(690, 245, form.color, damage.critical ? 24 : 12, 105);
         this.gainBattleSync(damage.critical ? 18 : 13);
@@ -4738,7 +4853,7 @@ import {
         });
         damageResult = resolution.damageResult;
         b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1; b.allyRanged = true; this.shake = .45;
-        this.pushBattleEffect('enemy', { text: resolution.damage, critical: damage.critical, ranged: true, color: form.color }); this.audio.play('skill');
+        this.pushBattleEffect('enemy', { text: resolution.damage, critical: damage.critical, ranged: true, color: form.color }); this.audio.play('skill'); this.enemyCry(b.enemy, 'hurt');
         this.spawnParticles(685, 240, form.color, 30, 150);
         this.gainBattleSync(profile.syncGain + (damage.critical ? 5 : 0));
         const effectNotes = [];
@@ -4822,7 +4937,7 @@ import {
       }
       p.hp = clamp(p.hp - damage.amount, 0, p.maxHp);
       b.enemyRanged = useSpecial; this.pushBattleEffect('ally', { text: damage.amount, critical: damage.critical, ranged: useSpecial, color: e.color });
-      b.enemyLunge = 1; b.hitAlly = 1; this.shake = damage.critical ? .55 : .28;
+      this.partnerCry('hurt'); b.enemyLunge = 1; b.hitAlly = 1; this.shake = damage.critical ? .55 : .28;
       this.spawnParticles(270, 270, e.color, damage.critical ? 24 : 12, 105);
       this.gainBattleSync(damage.critical ? 14 : 9);
 
@@ -4885,10 +5000,10 @@ import {
       b.phase = 'resolve';
       b.timer = result === 'victory' ? 1.0 : 1.25;
       if (result === 'victory') {
-        this.audio.play('victory');
+        this.audio.play('victory'); this.enemyCry(b.enemy, 'fall');
         this.setBattleLog(`${b.enemy.name} est vaincu.`);
       } else {
-        this.audio.play('defeat');
+        this.audio.play('defeat'); this.partnerCry('fall');
         this.setBattleLog(`${this.state.partner.name} s’effondre. Le Cœur prépare un rappel d’urgence.`);
       }
     }
@@ -4922,6 +5037,10 @@ import {
       const needPressure = getCycleScaling(this.state).needRateMultiplier;
       p.fatigue = clamp(p.fatigue + (enemy.boss ? 11 : 7) * needPressure, 0, 100);
       p.hunger = clamp(p.hunger + (enemy.boss ? 9 : 5) * needPressure, 0, 100);
+      const build = getBuild(p.weight, FORMS[p.formId]?.stage).id;
+      if (build === 'heavy' || getLifeAge(p.ageDays).id === 'dusk') p.fatigue = clamp(p.fatigue + 3, 0, 100);
+      if (build === 'light') p.hunger = clamp(p.hunger + 3, 0, 100);
+      shiftWeight(p, EFFORT.battle);
       this.advanceTime(enemy.boss ? 45 : 25);
       const creditReward = Math.round(enemy.credits * (this.hasCityProject('beacon') ? 1.15 : 1));
       enemy.actualCredits = creditReward;
@@ -4932,6 +5051,7 @@ import {
         this.state.regionWins[regionId] = Number(this.state.regionWins[regionId] || 0) + 1;
       }
       if (enemy.guardianFlag) this.state.flags[enemy.guardianFlag] = true;
+      this.noteStep('victory');
       if (enemy.patrolId) {
         if (!this.state.patrolVictories.includes(enemy.patrolId)) this.state.patrolVictories.push(enemy.patrolId);
         const respawnDelay = Math.round(260 * getCycleScaling(this.state).patrolRespawnMultiplier);
@@ -5110,6 +5230,7 @@ import {
       p.formId = target;
       if (!p.evolutions.includes(target)) p.evolutions.push(target);
       const stageBonus = form.stage === 2 ? 1 : 2;
+      shiftWeight(p, getIdealWeight(form.stage) - getIdealWeight(form.stage - 1));
       p.maxHp += 24 * stageBonus; p.hp = p.maxHp;
       p.maxMp += 16 * stageBonus; p.mp = p.maxMp;
       p.power += 4 * stageBonus; p.guard += 4 * stageBonus; p.spirit += 4 * stageBonus; p.speed += 3 * stageBonus;
@@ -5117,7 +5238,7 @@ import {
       if (['veilwing', 'seraph'].includes(target)) { p.spirit += 5 * stageBonus; p.maxMp += 14 * stageBonus; }
       if (['riftclaw', 'dreadmaw'].includes(target)) { p.power += 5 * stageBonus; p.speed += 3 * stageBonus; }
       if (['nexusfox', 'sovereign'].includes(target)) { p.bond = clamp(p.bond + 5, 0, 100); p.power += 2 * stageBonus; p.spirit += 2 * stageBonus; p.speed += 2 * stageBonus; }
-      this.audio.play('evolution'); this.flash = 1; this.spawnParticles(480, 270, form.color, 55, 180);
+      this.audio.play('evolution'); this.partnerCry('joy'); this.flash = 1; this.spawnParticles(480, 270, form.color, 55, 180);
       this.updateHud();
       this.checkAchievements();
     }
@@ -6214,7 +6335,7 @@ import {
       if (this.gpu) {
         // Le volume appartient au relief ; seule l'enseigne reste dessinée.
         this.drawEntityLabel(x + w / 2, y + h - 8, `${building.icon} ${building.label}`);
-        this.drawChronicleSeal(building, resident);
+        this.drawChronicleSeal(building, resident); this.drawPromise(building, resident);
         return;
       }
       drawShadow(ctx, x + w / 2, y + h + 8, w * .48, 10, .34);
@@ -6229,7 +6350,14 @@ import {
       ctx.fillStyle = color; ctx.font = '900 22px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(building.icon, x + w / 2, y + h / 2 - 4);
       ctx.fillStyle = '#edf6ff'; ctx.font = '800 9px system-ui'; ctx.fillText(building.label, x + w / 2, y + h - 10);
       ctx.restore();
-      this.drawChronicleSeal(building, resident);
+      this.drawChronicleSeal(building, resident); this.drawPromise(building, resident);
+    }
+
+    /** Lanterne d'une promesse tenue, ou bulle dorée quand l'habitant attend le joueur. */
+    drawPromise({ x, y, w, h }, resident) {
+      const { status } = getQuestStatus(resident.id, this.state);
+      if (status === 'done') drawPromiseLantern(ctx, x + 7, y + h + 6, this.elapsed);
+      else if ((status === 'available' || status === 'ready') && !this.mirrorPass) drawRequest(uiCtx, x + w / 2, y - 12, status === 'ready', this.elapsed);
     }
 
     drawChronicleSeal({ x, y, w, color }, resident) {
@@ -6447,7 +6575,11 @@ import {
       this.partnerFacing = facing;
       const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 58 : 0;
       drawShadow(ctx, x, y + 17, 17 + form.stage * 4, 6, .3);
-      drawCreature(ctx, x, y - height, stageScale, form.style, form.color, facing, form.stage, this.elapsed, { mark: p.bond >= 85, walk: this.walk });
+      // Le gabarit se voit : silhouette élargie ou affinée, robe pâlie avec l'âge.
+      const girth = clamp(1 + (getBuild(p.weight, form.stage).ratio - 1) * .3, .9, 1.16);
+      ctx.save(); ctx.translate(x, y - height); ctx.scale(girth, 1);
+      drawCreature(ctx, 0, 0, stageScale, form.style, getCoat(form.color, p.ageDays), facing, form.stage, this.elapsed, { mark: p.bond >= 85, walk: this.walk });
+      ctx.restore();
       if (this.mirrorPass || this.launch) return;
       const mood = getMood(p, this.state.companion.life, this.state.timeMinutes);
       // Un besoin reste affiché ; une simple humeur ne passe que de temps en temps.

@@ -5,6 +5,8 @@
 import { normalizeTechniques } from './techniques.js';
 import { normalizeForage } from './foraging.js';
 import { normalizeRift } from './deep-rift.js';
+import { normalizeGuide } from './first-steps.js';
+import { normalizeQuests } from './resident-quests.js';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const number = (value, min, max) => (Number.isFinite(value) ? clamp(value, min, max) : min);
@@ -31,7 +33,8 @@ export const MOMENTS = Object.freeze({
 export const CHARGE = Object.freeze({ perMinute: .018, perMeal: 24, warning: 70 });
 const TALK_COOLDOWN = 60;
 
-export function normalizeCompanion(raw) {
+/** `veteran` : partie commencée avant l'existence des premiers pas, inutile de les imposer. */
+export function normalizeCompanion(raw, { veteran = false } = {}) {
   const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const life = source.life && typeof source.life === 'object' ? source.life : {};
   return {
@@ -44,6 +47,8 @@ export function normalizeCompanion(raw) {
     techniques: normalizeTechniques(source.techniques),
     forage: normalizeForage(source.forage),
     rift: normalizeRift(source.rift),
+    quests: normalizeQuests(source.quests),
+    guide: normalizeGuide(source.guide || { off: veteran }),
   };
 }
 

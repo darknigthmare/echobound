@@ -68,3 +68,26 @@ export function drawShore(ctx, { x, y, dx, dy }, t) {
   const bob = Math.sin(t * 2.1) * 1.4; ctx.fillStyle = '#ff6f6f'; ctx.beginPath(); ctx.arc(dx * .85, dy * .85 - 3 + bob, 2.6, 0, TAU); ctx.fill();
   ctx.restore();
 }
+
+/** Lanterne posée devant le service d'un habitant dont la demande est tenue. */
+export function drawPromiseLantern(ctx, x, y, t) {
+  const glow = .8 + .2 * Math.sin(t * 2.2 + x);
+  ctx.save(); ctx.translate(x, y);
+  const halo = ctx.createRadialGradient(0, -12, 1, 0, -12, 30); halo.addColorStop(0, `rgba(255,206,120,${.5 * glow})`); halo.addColorStop(1, 'rgba(255,190,90,0)');
+  ctx.fillStyle = halo; ctx.fillRect(-30, -42, 60, 60);
+  ctx.fillStyle = 'rgba(4,7,14,.35)'; ctx.beginPath(); ctx.ellipse(0, 1, 8, 3, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#3b3048'; ctx.fillRect(-5.5, -3, 11, 4); ctx.beginPath(); ctx.moveTo(-7, -18); ctx.lineTo(0, -25); ctx.lineTo(7, -18); ctx.closePath(); ctx.fill();
+  const g = ctx.createLinearGradient(0, -18, 0, -3); g.addColorStop(0, '#fff6cf'); g.addColorStop(1, '#ffab4e'); ctx.fillStyle = g; ctx.fillRect(-4.6, -18, 9.2, 15);
+  ctx.strokeStyle = '#3b3048'; ctx.lineWidth = 1.2; ctx.strokeRect(-4.6, -18, 9.2, 15); ctx.beginPath(); ctx.moveTo(0, -18); ctx.lineTo(0, -3); ctx.stroke();
+  ctx.restore();
+}
+
+/** Bulle au-dessus d'un service : « ! » pour une demande, coche quand elle peut être rendue. */
+export function drawRequest(ctx, x, y, ready, t) {
+  ctx.save(); ctx.translate(x, y + Math.sin(t * 3 + x) * 2);
+  ctx.fillStyle = ready ? '#c4f7c8' : '#ffe08a'; ctx.strokeStyle = INK; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(0, 0, 10, 1.95, 1.2 + TAU); ctx.lineTo(0, 14); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.lineWidth = 2.6; ctx.beginPath();
+  if (ready) { ctx.moveTo(-4.4, .2); ctx.lineTo(-1, 3.6); ctx.lineTo(4.8, -3.6); } else { ctx.moveTo(0, -5); ctx.lineTo(0, 1); ctx.moveTo(0, 4.6); ctx.lineTo(0, 4.7); }
+  ctx.stroke(); ctx.restore();
+}

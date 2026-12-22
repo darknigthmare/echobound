@@ -498,3 +498,13 @@ body:has(#trial:not(.hidden)) #toast { visibility: hidden; }
   #prompt { bottom: 196px; }
 }
 @media (orientation: portrait) { body.in-battle #toast { top: calc(60px + env(safe-area-inset-top)); } }
+
+#guide-text { color: #b9f3c4; font-size: .64rem; }
+.echo-card button { min-height: 32px; padding: 4px 6px; font-size: .54rem; }
+@media (pointer: coarse) { .echo-card button { min-height: 44px; } }
+@media (pointer: coarse), (max-width: 850px) {
+  /* Pendant les premiers pas : objectif et conseil, une ligne chacun, dans la même hauteur. */
+  .objective-panel:has(#guide-text:not(.hidden)) { flex-direction: column; align-items: stretch; gap: 1px; padding-block: 4px; }
+  .objective-panel:has(#guide-text:not(.hidden)) small { display: none; }
+  .objective-panel:has(#guide-text:not(.hidden)) span { display: block; font-size: .6rem; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
+}
