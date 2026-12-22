@@ -70,7 +70,7 @@ test('le HUD compact réserve la largeur et décale les commandes flottantes en 
   const portrait = blockAfter(styles, '@media (max-width: 620px)');
   assert.match(
     portrait,
-    /body\.game-active #mute-button,\s*body\.game-active #fullscreen-button\s*\{[^}]*top\s*:\s*calc\(120px \+ env\(safe-area-inset-top\)\)/i,
+    /body\.game-active #mute-button,\s*body\.game-active #fullscreen-button\s*\{[^}]*top\s*:\s*calc\(146px \+ env\(safe-area-inset-top\)\)/i,
   );
   assert.match(portrait, /body\.game-active #hud\s*\{[^}]*right\s*:\s*calc\(7px \+ env\(safe-area-inset-right\)\)/i);
 });
