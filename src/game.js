@@ -5952,7 +5952,8 @@ import {
     /** Mini-carte : passages, objectifs et relief, pour compenser le cadrage rapproché. */
     renderMinimap(map) {
       const w = 122; const h = 69; const scale = w / W; const narrow = this.viewWindow.w < 500;
-      const x = this.viewWindow.x + (narrow ? 8 : this.viewWindow.w - w - 24); const y = narrow ? 134 : 91;
+      const x = this.viewWindow.x + (narrow ? 8 : this.viewWindow.w - w - 24); const y = narrow ? 164 : 91;
+      if (narrow && this.arrival) return;
       const dot = (px, py, color, radius = 2.2) => { uiCtx.fillStyle = color; uiCtx.beginPath(); uiCtx.arc(x + px * scale, y + py * scale, radius, 0, TAU); uiCtx.fill(); };
       uiCtx.save();
       uiCtx.fillStyle = 'rgba(5,8,16,.72)'; uiCtx.strokeStyle = hexToRgba(map.accent, .3); uiCtx.lineWidth = 1;
@@ -5972,7 +5973,7 @@ import {
       const progress = this.getRegionProgress(map.region);
       const layout = WORLD_LAYOUTS[map.region];
       if (!layout) return;
-      const x = this.viewWindow.x + (this.viewWindow.w < 500 ? 8 : 24); const y = 91;
+      const x = this.viewWindow.x + (this.viewWindow.w < 500 ? 8 : 24); const y = this.viewWindow.w < 500 ? 122 : 91;
       this.renderMinimap(map);
       uiCtx.save();
       uiCtx.fillStyle = 'rgba(5,8,16,.78)';

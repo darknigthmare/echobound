@@ -282,7 +282,7 @@ body:has(#menu:not(.hidden), #service:not(.hidden), #dialogue:not(.hidden), #acc
   #title-actions { flex-direction: column; }
   body.game-active #hud { right: calc(7px + env(safe-area-inset-right)); }
   body.game-active #mute-button,
-  body.game-active #fullscreen-button { top: calc(120px + env(safe-area-inset-top)); }
+  body.game-active #fullscreen-button { top: calc(146px + env(safe-area-inset-top)); }
 }
 
 body.high-contrast { --bg: #000; --panel: rgba(0,0,0,.97); --text: #fff; --muted: #e3e8f2; --line: rgba(255,255,255,.42); }
@@ -432,3 +432,7 @@ body.reduced-motion *, body.reduced-motion *::before, body.reduced-motion *::aft
   .gpu-active #title-actions button:not(.primary) { background: rgba(7,10,20,.86); }
   .gpu-active .sigil { display: none; }
 }
+
+/* La notification laisse l'objectif et les onglets visibles. */
+@media (orientation: portrait) { #toast { top: 44%; } }
+body:has(.menu-panel:not(.hidden), .service-panel:not(.hidden)) #toast { top: auto; bottom: 18px; }
