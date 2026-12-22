@@ -183,3 +183,8 @@ test('l’enregistrement du service worker reste centralisé dans platform.js', 
   assert.equal((platformSource.match(/navigator\.serviceWorker\.register\s*\(/g) || []).length, 1);
   assert.equal((indexSource.match(/<script src="src\/platform\.js" defer><\/script>/g) || []).length, 1);
 });
+
+test('un bouton du HUD resté actif ne bloque pas la marche au clavier', () => {
+  assert.match(gameSource, /if \(interactive && !hudButton && key !== 'escape'\) return;/);
+  assert.match(gameSource, /closest\('\[role="dialog"\], #battle-ui'\)/);
+});

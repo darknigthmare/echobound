@@ -21,6 +21,9 @@ Ces ajouts sont jouables localement contre l’IA. Les services réseau, échang
 - **Autonomie** : mode INSTINCT avec trois consignes, soutien au moment de l'impact, quinze techniques apprises en observant les Échos.
 - **Première heure** : dix conseils affichés un par un, validés par les gestes du joueur.
 - **Promesses** : une demande par habitant, une lanterne allumée en ville pour chaque promesse tenue.
+- **Quartiers** : douze secondes demandes, chacune conclue par un choix visible en ville.
+- **Formes secrètes** : quatre évolutions liées à la vie menée, en plus des onze formes.
+- **Gestes et musique** : le partenaire mange, dort, boude et joue ; une partition originale suit le lieu, la nuit et les combats.
 - **Corps et voix** : poids, âges de la vie, et une voix synthétisée propre à chaque espèce.
 - **Quotidien** : bulles d'humeur, plats préférés, féliciter ou recadrer, trop-plein, dissonance, bivouac.
 - **Monde** : cueillette du jour, pêche, huit Errants liés aux heures, Faille profonde facultative, Codex illustré avec complétion.

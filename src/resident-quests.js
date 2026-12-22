@@ -30,13 +30,24 @@ export function normalizeQuests(raw) {
   return { accepted: known(raw?.accepted).filter((id) => !done.includes(id)), done };
 }
 
-/** status : absent, available, active, ready ou done. */
-export function getQuestStatus(id, state) {
-  const { goal } = RESIDENT_QUESTS[id]; const { accepted, done } = state.companion.quests;
+/** Avancement d'un objectif : objets possédés, ou compteur lu dans la partie. */
+export function getGoalProgress(goal, state) {
   const parts = goal.items
     ? Object.entries(goal.items).map(([item, count]) => [Math.min(count, state.inventory[item] || 0), count])
     : [[Math.min(goal.count, goal.target(state)), goal.count]];
-  const have = parts.reduce((sum, [value]) => sum + value, 0); const total = parts.reduce((sum, [, value]) => sum + value, 0);
+  return { have: parts.reduce((sum, [value]) => sum + value, 0), total: parts.reduce((sum, [, value]) => sum + value, 0) };
+}
+
+/** Retire les objets demandés et verse la récompense. */
+export function payGoal(goal, reward, state, limit) {
+  for (const [item, count] of Object.entries(goal.items || {})) state.inventory[item] -= count;
+  state.credits = Math.min(limit, state.credits + reward.credits);
+  for (const [item, count] of Object.entries(reward.items)) state.inventory[item] = Math.min(limit, (state.inventory[item] || 0) + count);
+}
+
+/** status : absent, available, active, ready ou done. */
+export function getQuestStatus(id, state) {
+  const { accepted, done } = state.companion.quests; const { have, total } = getGoalProgress(RESIDENT_QUESTS[id].goal, state);
   const status = done.includes(id) ? 'done' : !state.recruited.includes(id) ? 'absent' : !accepted.includes(id) ? 'available' : have >= total ? 'ready' : 'active';
   return { status, have, total };
 }
@@ -47,13 +58,11 @@ export function acceptQuest(id, state) {
   return true;
 }
 
-/** Retire les objets demandés, verse la récompense et clôt la demande, ou ne change rien. */
+/** Clôt la demande une seule fois, ou ne change rien. */
 export function completeQuest(id, state, limit) {
   if (getQuestStatus(id, state).status !== 'ready') return false;
   const { goal, reward } = RESIDENT_QUESTS[id]; const { quests } = state.companion;
-  for (const [item, count] of Object.entries(goal.items || {})) state.inventory[item] -= count;
-  state.credits = Math.min(limit, state.credits + reward.credits);
-  for (const [item, count] of Object.entries(reward.items)) state.inventory[item] = Math.min(limit, (state.inventory[item] || 0) + count);
+  payGoal(goal, reward, state, limit);
   quests.accepted.splice(quests.accepted.indexOf(id), 1); quests.done.push(id);
   quests.done.sort((a, b) => QUEST_IDS.indexOf(a) - QUEST_IDS.indexOf(b));
   return true;

@@ -1,7 +1,7 @@
 /*
  * Créatures, habitants et Gardien : anatomies procédurales originales.
  * Repère local : la créature regarde à droite, ses appuis touchent y ≈ 34.
- * `options` : walk (0..1, allure), attack (0..1), hurt (0..1), mark (lien fort / gardien), pale (Architecte).
+ * `options` : closed (paupières), walk (0..1, allure), attack (0..1), hurt (0..1), mark (lien fort / gardien), pale (Architecte).
  */
 const TAU = Math.PI * 2;
 const clamp01 = (value) => Math.max(0, Math.min(1, value));
@@ -41,7 +41,7 @@ function palette(color, pale) {
   };
 }
 
-function makeBrush(ctx, colors) {
+function makeBrush(ctx, colors, closed = false) {
   const paint = (top, bottom, upper = colors.lit, lower = colors.shade, middle = colors.base) => {
     const gradient = ctx.createLinearGradient(-4, top, 5, bottom);
     gradient.addColorStop(0, upper); gradient.addColorStop(.42, middle); gradient.addColorStop(1, lower);
@@ -75,6 +75,7 @@ function makeBrush(ctx, colors) {
     ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(x, y, radius * 3, 0, TAU); ctx.fill();
   };
   const eye = (x, y, radius, tilt = 0) => {
+    if (closed) { ctx.lineWidth = 1.7; ctx.strokeStyle = '#0a0d18'; ctx.beginPath(); ctx.arc(x, y - radius * .5, radius * 1.4, .35, 2.8); ctx.stroke(); return; }
     glow(x, y, radius, .8);
     ctx.fillStyle = '#0a0d18'; ctx.beginPath(); ctx.ellipse(x, y, radius * 1.5, radius * 1.15, tilt, 0, TAU); ctx.fill();
     ctx.fillStyle = colors.glow; ctx.beginPath(); ctx.ellipse(x + radius * .15, y, radius, radius * .86, tilt, 0, TAU); ctx.fill();
@@ -351,7 +352,7 @@ function drawArchitect(ctx, art, colors, pose, phaseTwo) {
 }
 
 export function drawCreature(ctx, x, y, scale, style, color, facing = 1, stage = 1, t = 0, options = {}) {
-  const colors = palette(color, options.pale); const art = makeBrush(ctx, colors);
+  const colors = palette(color, options.pale); const art = makeBrush(ctx, colors, options.closed);
   const walk = clamp01(options.walk || 0); const phase = x * .013 + y * .007; const time = t + phase;
   const pose = { t: time, walk, swing: t * 10 + phase, lift: Math.sin(time * 2.4) * 1.1 - Math.abs(Math.sin(t * 10)) * 1.4 * walk, attack: clamp01(options.attack || 0) };
   const hurt = clamp01(options.hurt || 0);

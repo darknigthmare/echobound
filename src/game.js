@@ -126,6 +126,11 @@ import { WeatherAudio } from './weather-audio.js';
 import { planCry } from './creature-voice.js';
 import { getCurrentStep, recordStep } from './first-steps.js';
 import { EFFORT, MEAL_WEIGHT, getBuild, getCoat, getIdealWeight, getInheritance, getLifeAge, shiftWeight, WEIGHT_LIMITS } from './partner-body.js';
+import { SECRET_FORMS, SECRET_FORM_IDS, findSecretForm } from './secret-forms.js';
+import { DISTRICT_SIDES, DISTRICT_WISHES, acceptWish, chooseDistrict, getDistrictBalance, getWishStatus } from './district-wishes.js';
+import { drawDistrict } from './district-art.js';
+import { ACT_SECONDS, IDLE_DELAY, chooseIdleAct, drawActProps, drawSnooze, getActPose } from './partner-acts.js';
+import { ScorePlayer, makeScene } from './score.js';
 import { QUEST_IDS, RESIDENT_QUESTS, acceptQuest, completeQuest, getQuestStatus } from './resident-quests.js';
 import {
   SAVE_VALUE_LIMITS,
@@ -412,6 +417,7 @@ import {
     cathedral: { name: 'TITAN-CATHÉDRALE', style: 'titan', stage: 3, color: '#8bf0b2', technique: 'Jugement Monolithique' },
     seraph: { name: 'SÉRAPHIN DU VOILE', style: 'seraph', stage: 3, color: '#c5a2ff', technique: 'Chœur des Mondes Morts' },
     sovereign: { name: 'SOUVERAIN DES ÉCHOS', style: 'sovereign', stage: 3, color: '#8de7ff', technique: 'Unisson Absolu' },
+    ...SECRET_FORMS,
   };
 
   const ITEMS = {
@@ -549,7 +555,7 @@ import {
     archive: { x: 545, y: 165, w: 105, h: 72, label: 'ARCHIVES', icon: '⌘', color: '#8de7ff' },
     transit: { x: 720, y: 245, w: 112, h: 72, label: 'TRANSIT', icon: '◎', color: '#79d8ff' },
     greenhouse: { x: 140, y: 300, w: 115, h: 74, label: 'SERRE', icon: '♧', color: '#bcff8d' },
-    clinic: { x: 660, y: 360, w: 105, h: 72, label: 'CLINIQUE', icon: '+', color: '#d797ff' },
+    clinic: { x: 660, y: 360, w: 105, h: 72, decor: { x: 792, y: 376 }, label: 'CLINIQUE', icon: '+', color: '#d797ff' },
     arena: { x: 715, y: 120, w: 118, h: 70, label: 'ARÈNE', icon: '◈', color: '#ffcf6e' },
     training: { x: 160, y: 145, w: 112, h: 70, label: 'DOJO', icon: '▲', color: '#d8e2ff' },
     scout: { x: 122, y: 410, w: 112, h: 70, label: 'PISTES', icon: '⌖', color: '#ff93c5' },
@@ -817,6 +823,8 @@ import {
     { id: 'angler', name: 'LIGNE CLAIRE', text: 'Pêcher les dix espèces de Nox Arca et des régions.', test: (g) => Object.keys(g.state.companion.forage.fish).length >= FISH.length },
     { id: 'deep_rift', name: 'SOUS LE DERNIER PALIER', text: 'Franchir le dixième palier de la Faille profonde.', test: (g) => g.state.companion.rift.best >= 10 },
     { id: 'promises', name: 'DOUZE PROMESSES TENUES', text: 'Répondre à la demande de chaque habitant.', test: (g) => g.state.companion.quests.done.length >= QUEST_IDS.length },
+    { id: 'districts', name: 'UNE VILLE CHOISIE', text: 'Décider de l’avenir des douze quartiers.', test: (g) => Object.keys(g.state.companion.district.choices).length >= QUEST_IDS.length },
+    { id: 'secret_form', name: 'HORS DES QUATRE VOIES', text: 'Atteindre une forme secrète.', test: (g) => SECRET_FORM_IDS.some((id) => g.state.partner.evolutions.includes(id)) },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -924,7 +932,9 @@ import {
       window.addEventListener('keydown', (event) => {
         const key = event.key.toLowerCase();
         const interactive = event.target instanceof Element && event.target.closest('button, a, input, textarea, select, summary, [contenteditable="true"]');
-        if (interactive && key !== 'escape') return;
+        // Un bouton du HUD garde le focus après un clic ou la fermeture des soins : il ne doit pas figer la marche.
+        const hudButton = interactive?.matches('button') && !interactive.closest('[role="dialog"], #battle-ui') && ![' ', 'enter', 'tab'].includes(key);
+        if (interactive && !hudButton && key !== 'escape') return;
         if (block.has(event.key)) event.preventDefault();
         if (!this.down.has(key)) this.pressed.add(key);
         this.down.add(key);
@@ -1017,6 +1027,7 @@ import {
       this.ambientTheme = 'city';
       this.presentation = readPresentation(gameStorage);
       this.weather = new WeatherAudio(this);
+      this.score = new ScorePlayer();
       DOM.mute.textContent = this.muted ? '×' : '♪';
       DOM.mute.setAttribute('aria-pressed', String(this.muted));
       const unlock = () => this.ensure();
@@ -1121,14 +1132,15 @@ import {
       sounds[name]?.();
     }
 
-    update(theme, nowSeconds, reducedMotion = false, active = true) {
+    update(theme, nowSeconds, reducedMotion = false, active = true, scene = null) {
+      if (this.ctx) this.score.update(this.ctx, this.master, active && !this.muted ? scene : null, .75 * this.presentation.music / 100);
       const now = Math.max(0, Number(nowSeconds) || 0);
       const settingsSignature = `${this.muted}|${Boolean(reducedMotion)}|${this.presentation.music}`;
       if (settingsSignature !== this.directorSettingsSignature) {
         this.director.setSettings({
           muted: this.muted,
           master: 1,
-          ambience: .58 * this.presentation.music / 100,
+          ambience: .3 * this.presentation.music / 100,
           sfx: 1,
           reducedMotion,
         });
@@ -1139,7 +1151,8 @@ import {
         this.ambientQueue = [];
         this.director.setTheme(theme, now);
       }
-      if (!active || !this.ctx || this.muted) {
+      // En combat, la partition occupe tout l'espace : l'ambiance aléatoire se retire.
+      if (!active || !this.ctx || this.muted || scene?.march) {
         this.ambientQueue = [];
         this.director.reset(now);
         return;
@@ -2002,7 +2015,7 @@ import {
       const reducedMotion = this.getAccessibilitySettings().reducedMotion;
       const audioTheme = MAPS[this.state?.map]?.theme || 'city';
       const audioActive = Boolean(this.state && !['title', 'starter', 'ending'].includes(this.mode));
-      this.audio.update(audioTheme, performance.now() / 1000, reducedMotion, audioActive);
+      this.audio.update(audioTheme, performance.now() / 1000, reducedMotion, audioActive, this.getMusicScene(audioTheme));
       if (reducedMotion) {
         this.flash = 0;
         this.fade = 0;
@@ -2135,6 +2148,7 @@ import {
       const moving = Math.abs(mx) + Math.abs(my) > .08;
       this.stride = moving ? Math.min(1, this.stride + dt * 1.1) : 0;
       this.walk = clamp(this.walk + (moving ? dt : -dt) * 7, 0, 1);
+      this.updateAct(dt, moving);
       const speed = 150 * fatiguePenalty * (1 + Math.max(0, this.stride - .35) * .5);
       if (this.updateMechanics(dt)) return;
       if (moving) {
@@ -2167,6 +2181,7 @@ import {
     }
 
     resetMechanics() {
+      this.act = null; this.idle = 0;
       this.launch = null; this.padLock = null; this.ventSafe = 0; this.stride = 0;
       this.litLanterns = new Set();
       this.gustPhase = 'rest';
@@ -2459,6 +2474,33 @@ import {
       } else if (entity.type === 'fishing') {
         this.goFishing();
       }
+    }
+
+    isNight() { return getSun(this.state.timeMinutes).daylight < .4; }
+
+    getMusicScene(place) {
+      if (!this.state) return null;
+      const enemy = this.battle?.enemy;
+      return makeScene({ place, night: this.isNight(), stage: Math.floor(this.state.recruited.length / 4),
+        march: enemy ? (enemy.final ? 'finale' : enemy.boss || enemy.guardianFlag ? 'guardian' : 'battle') : null });
+    }
+
+    /** Lance un geste de vie visible ; il attend la fermeture des menus et cède au premier pas. */
+    startAct(id, extra = {}) { this.act = { id, time: 0, seconds: ACT_SECONDS[id], ...extra }; }
+
+    updateAct(dt, moving) {
+      if (moving) { this.act = null; this.idle = 0; return; }
+      if (this.act) {
+        this.act.time += dt;
+        // Un sommeil spontané dure tant que le joueur ne bouge pas.
+        if (this.act.time >= this.act.seconds && !(this.act.id === 'sleep' && this.act.idle)) { this.act = null; this.idle = 0; }
+        return;
+      }
+      this.idle = (this.idle || 0) + dt;
+      if (this.idle < IDLE_DELAY) return;
+      this.idle = 0;
+      const { partner, companion, timeMinutes } = this.state; const id = chooseIdleAct(partner, companion.life, timeMinutes);
+      if (id) this.startAct(id, { idle: true });
     }
 
     /** Le partenaire parle par sa forme ; son nom reste sa signature d'une forme à l'autre. */
@@ -3458,6 +3500,7 @@ import {
       let evolutionHint = forecastForm
         ? `${evolution.pathName} vers ${forecastForm.name} · niveau ${evolution.requiredLevel} requis · stabilité des soins ${Math.round(evolution.care.stability)} %.`
         : 'Aucune évolution disponible pour cette forme.';
+      if (this.getSecretForm()) evolutionHint = `Une présence hors des quatre voies l’attend · niveau ${evolution.requiredLevel} requis.`;
       if (stage >= 3) evolutionHint = 'Forme finale atteinte. Une renaissance volontaire après 10 jours transmet 28 % des aptitudes gagnées, jusqu’à 40 % avec l’âge.';
       DOM.menuContent.innerHTML = `
         <div class="menu-grid">
@@ -3769,8 +3812,10 @@ import {
         ['Chroniques', CHRONICLE_IDS.filter((id) => state.chronicleProgress[id] === MAX_CHRONICLE_PROGRESS).length, CHRONICLE_IDS.length],
         ['Projets', state.cityProjects.length, Object.keys(CITY_PROJECTS).length],
         ['Promesses', state.companion.quests.done.length, QUEST_IDS.length],
+        ['Quartiers', Object.keys(state.companion.district.choices).length, QUEST_IDS.length],
         ['Coupes', Object.keys(ARENA_CUPS).filter((id) => state.arenaCups.completed[id]).length, Object.keys(ARENA_CUPS).length],
-        ['Formes', state.partner.evolutions.length, Object.keys(FORMS).length],
+        ['Formes', state.partner.evolutions.filter((id) => !hasOwn(SECRET_FORMS, id)).length, Object.keys(FORMS).length - SECRET_FORM_IDS.length],
+        ['Formes secrètes', state.partner.evolutions.filter((id) => hasOwn(SECRET_FORMS, id)).length, SECRET_FORM_IDS.length],
         ['Espèces', species.filter(({ wins }) => wins > 0).length, species.length],
         ['Techniques', techniques.known.length, TECHNIQUE_IDS.length],
         ['Pêche', Object.keys(forage.fish).length, FISH.length],
@@ -3799,7 +3844,7 @@ import {
       const fishRows = FISH.map((entry) => `<article class="data-card codex-entry ${fish[entry.id] ? '' : 'locked'}"><h3>${fish[entry.id] ? entry.name : 'EAU TROUBLE'}</h3><p>${fish[entry.id] ? `${entry.text} Prises : ${fish[entry.id]}.` : `${entry.region === 'city' ? 'Nox Arca' : WORLD_LAYOUTS[entry.region].name}${entry.night ? ' · la nuit' : ''} · ${['geste simple', 'deux ferrages justes', 'trois ferrages justes'][entry.rarity]}`}</p></article>`).join('');
       const formRows = Object.entries(FORMS).map(([id, form]) => {
         const known = this.state.partner.evolutions.includes(id);
-        return `<article class="data-card codex-entry ${known ? '' : 'locked'}"><h3>${known ? form.name : 'FORME NON DÉCOUVERTE'}</h3><p>${known ? `Stade ${form.stage} · Technique : ${form.technique}` : 'Cette trajectoire doit être atteinte par l’évolution ou conservée après une renaissance.'}</p></article>`;
+        return `<article class="data-card codex-entry ${known ? '' : 'locked'}"><h3>${known ? form.name : 'FORME NON DÉCOUVERTE'}</h3><p>${known ? `Stade ${form.stage} · Technique : ${form.technique}` : form.hint ? `Forme secrète · au passage du stade 2 au stade 3. ${form.hint}` : 'Cette trajectoire doit être atteinte par l’évolution ou conservée après une renaissance.'}</p></article>`;
       }).join('');
       const achievementRows = ACHIEVEMENTS.map((achievement) => {
         const unlocked = this.state.achievements.includes(achievement.id);
@@ -3962,7 +4007,7 @@ import {
       if (hasOwn(FOODS, id)) {
         const meal = eat(p, life, id, FORMS[p.formId]?.style);
         if (!meal) { this.toast(`${p.name} n’a pas faim et détourne la tête.`); return false; }
-        shiftWeight(p, MEAL_WEIGHT[id]); this.partnerCry(meal.favourite ? 'joy' : 'call'); this.noteStep('feed');
+        shiftWeight(p, MEAL_WEIGHT[id]); if (!inBattle) this.startAct('eat', { food: id }); this.partnerCry(meal.favourite ? 'joy' : 'call'); this.noteStep('feed');
         note = meal.favourite ? `${p.name} se régale : son plat préféré !` : `${p.name} a mangé.`;
       } else if (id === 'bivouac') {
         if (!this.pitchTent()) return false;
@@ -4000,7 +4045,7 @@ import {
       this.state.companion.life.charge = 0;
       p.hp = clamp(p.hp + p.maxHp * .6, 1, p.maxHp); p.mp = clamp(p.mp + p.maxMp * .6, 0, p.maxMp);
       p.fatigue = clamp(p.fatigue - 45, 0, 100); p.hunger = clamp(p.hunger + 10, 0, 100); p.bond = clamp(p.bond + 1, 0, 100);
-      this.fade = 1; this.audio.play('heal');
+      this.fade = 1; this.audio.play('heal'); this.startAct('sleep', { tent: true });
       return true;
     }
 
@@ -4010,6 +4055,7 @@ import {
       const praise = tone === 'praise';
       if (kind !== 'quiet') this.partnerCry(praise ? 'joy' : 'sad');
       if (praise) this.noteStep('praise');
+      if (kind !== 'quiet') this.startAct(kind === 'right' && praise ? 'play' : praise && kind === 'idle' ? 'play' : 'sulk');
       this.toast({
         quiet: `${p.name} a déjà entendu tes mots. Laisse passer un peu de temps.`,
         right: praise ? `${p.name} rayonne. +3 lien, +5 moral.` : `${p.name} comprend. +5 discipline, −2 moral.`,
@@ -4202,14 +4248,36 @@ import {
       if (status === 'absent') return '';
       const divider = '<div class="service-divider" aria-hidden="true"></div>'; const prize = this.formatCupReward({ credits: reward.credits, inventory: reward.items });
       if (status === 'available') return divider + this.serviceButton(`quest:accept:${id}`, `Demande · ${title}`, `${RESIDENTS[id].name} voudrait te parler.`, 'ÉCOUTER');
-      if (status === 'done') return divider + this.serviceButton('noop', `Promesse tenue · ${title}`, `« ${thanks} »`, 'UNE LANTERNE BRÛLE À SA PORTE', true);
+      if (status === 'done') return divider + this.serviceButton('noop', `Promesse tenue · ${title}`, `« ${thanks} »`, 'UNE LANTERNE BRÛLE À SA PORTE', true) + this.renderWishService(id);
       return divider + this.serviceButton(`quest:complete:${id}`, `Demande · ${title}`, `${goal.text}. Récompense : ${prize}.`, status === 'ready' ? 'TENIR LA PROMESSE' : `${have}/${total}`, status !== 'ready');
+    }
+
+    renderWishService(id) {
+      const wish = DISTRICT_WISHES[id]; const { status, have, total, side } = getWishStatus(id, this.state);
+      if (status === 'available') return this.serviceButton(`quest:wish:${id}`, `Quartier · ${wish.title}`, `${RESIDENTS[id].name} voudrait décider de la suite avec toi.`, 'ÉCOUTER');
+      if (side) return this.serviceButton('noop', `Quartier · ${wish[side].name}`, `« ${wish[side].thanks} »`, `CHOIX : ${DISTRICT_SIDES[side].name}`, true);
+      if (status === 'active') return this.serviceButton('noop', `Quartier · ${wish.title}`, `${wish.goal.text}. Tu choisiras ensuite : ${wish.refuge.name.toLowerCase()} ou ${wish.essor.name.toLowerCase()}.`, `${have}/${total}`, true);
+      return Object.entries(DISTRICT_SIDES).map(([key, { name, text, reward }]) => this.serviceButton(`quest:${key}:${id}`, `${name} · ${wish[key].name}`, `${text} Reçu : ${this.formatCupReward({ credits: reward.credits, inventory: reward.items })}. Choix définitif.`, 'CHOISIR')).join('');
+    }
+
+    handleWish(operation, id, back) {
+      const { name } = RESIDENTS[id]; const wish = DISTRICT_WISHES[id];
+      if (operation === 'wish') {
+        if (!acceptWish(id, this.state)) return;
+        this.saveGame(false); this.enemyCry(RESIDENTS[id], 'call');
+        this.showDialogue(name, [`« ${wish.ask} »`, `${wish.goal.text}. Ensuite, un choix définitif : ${wish.refuge.name.toLowerCase()} (refuge) ou ${wish.essor.name.toLowerCase()} (essor).`], back);
+      } else if (chooseDistrict(id, operation, this.state, SAVE_VALUE_LIMITS.counter)) {
+        const { refuge, essor } = getDistrictBalance(this.state);
+        this.checkAchievements(); this.saveGame(false); this.audio.play('recruit'); this.enemyCry(RESIDENTS[id], 'joy');
+        this.showDialogue(name, [`« ${wish[operation].thanks} »`, `${wish[operation].name} : le quartier change devant ${BUILDINGS[RESIDENTS[id].building].label}. Nox Arca compte ${refuge} refuge(s) et ${essor} essor(s).`], back);
+      }
     }
 
     handleQuest(operation, id) {
       if (!Object.hasOwn(RESIDENT_QUESTS, id) || this.state.map !== 'city' || RESIDENTS[id].service !== this.serviceType) return;
       const { name, service } = RESIDENTS[id]; const { ask, goal, thanks, reward, title } = RESIDENT_QUESTS[id];
       const back = () => this.openService(service, name);
+      if (['wish', 'refuge', 'essor'].includes(operation)) { this.handleWish(operation, id, back); this.updateHud(); return; }
       if (operation === 'accept' && acceptQuest(id, this.state)) {
         this.noteStep('promise'); this.saveGame(false); this.enemyCry(RESIDENTS[id], 'call');
         this.showDialogue(name, [`« ${ask} »`, `Demande acceptée : ${title}. ${goal.text}. Le Journal garde la liste de tes promesses.`], back);
@@ -4224,8 +4292,16 @@ import {
     renderQuestJournal() {
       const entries = QUEST_IDS.map((id) => ({ id, ...getQuestStatus(id, this.state) })).filter(({ status }) => status !== 'absent');
       const labels = { available: 'À ÉCOUTER EN CITÉ', active: 'EN COURS', ready: 'À RENDRE EN CITÉ', done: 'TENUE' };
-      const cards = entries.map(({ id, status, have, total }) => `<article class="data-card"><h3>${RESIDENT_QUESTS[id].title}</h3><p>${RESIDENTS[id].name}${status === 'available' ? '' : ` · ${RESIDENT_QUESTS[id].goal.text}`}</p><span class="badge ${status === 'done' ? 'ok' : ''}">${labels[status]}${status === 'active' ? ` ${have}/${total}` : ''}</span></article>`).join('');
-      return `<section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+      const cards = entries.map(({ id, status, have, total }) => `<article class="data-card"><h3>${RESIDENT_QUESTS[id].title}</h3><p>${RESIDENTS[id].name}${status === 'available' ? '' : ` · ${RESIDENT_QUESTS[id].goal.text}`}</p><span class="badge ${status === 'done' ? 'ok' : ''}">${labels[status]}${status === 'active' ? ` ${have}/${total}` : ''}</span>${this.renderWishBadge(id)}</article>`).join('');
+      const { refuge, essor } = getDistrictBalance(this.state);
+      return `<section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${refuge + essor ? `<p>Quartiers choisis : ${refuge} refuge(s), ${essor} essor(s) sur ${QUEST_IDS.length}. Refuge : +${(refuge * .25).toFixed(2).replace('.', ',')} lien et −${refuge} faim par nuit au Cœur. Essor : +${essor} % de crédits par victoire.</p>` : ''}${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+    }
+
+    renderWishBadge(id) {
+      const { status, have, total, side } = getWishStatus(id, this.state); const { title, goal } = DISTRICT_WISHES[id];
+      if (status === 'absent') return '';
+      if (side) return `<p>Quartier : ${DISTRICT_WISHES[id][side].name}</p><span class="badge ok">${DISTRICT_SIDES[side].name}</span>`;
+      return `<p>${title}${status === 'available' ? '' : ` · ${goal.text}`}</p><span class="badge">${{ available: 'À ÉCOUTER EN CITÉ', active: `EN COURS ${have}/${total}`, ready: 'À CHOISIR EN CITÉ' }[status]}</span>`;
     }
 
     formatCupReward(reward) {
@@ -4322,14 +4398,14 @@ import {
       } else if (action === 'sleep') {
         const currentDay = formatTime(this.state.timeMinutes).day;
         if (Number(this.state.lastSleepDay || 0) === currentDay) { this.toast('Le Cœur a déjà accordé une récupération complète aujourd’hui.'); return; }
-        const time = formatTime(this.state.timeMinutes); const late = isLate(this.state.timeMinutes); const { life } = this.state.companion;
+        const time = formatTime(this.state.timeMinutes); const late = isLate(this.state.timeMinutes); const { refuge } = getDistrictBalance(this.state); const { life } = this.state.companion;
         let untilMorning = (24 - time.hours + 7) * 60 - time.minutes;
         if (time.hours < 7) untilMorning = (7 - time.hours) * 60 - time.minutes;
         untilMorning = Math.max(240, untilMorning);
         this.advanceTime(untilMorning, false, { resting: true });
         this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
-        p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; life.charge = 0; life.dissonant = false; if (late) p.discipline = clamp(p.discipline + 1, 0, 100); p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
-        this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.'); this.noteStep('sleep');
+        p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; life.charge = 0; life.dissonant = false; if (late) p.discipline = clamp(p.discipline + 1, 0, 100); p.hunger = clamp(p.hunger + 18 - refuge, 0, 100); p.bond = clamp(p.bond + refuge * .25, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
+        this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.'); this.noteStep('sleep'); this.startAct('sleep');
       } else if (action === 'wait') {
         this.advanceTime(180);
         this.toast(`Trois heures ont passé. ${this.getWeather().name} sur Nox Arca.`);
@@ -4460,7 +4536,7 @@ import {
     showEvolutionAnalysis() {
       const p = this.state.partner;
       const decision = evaluateEvolution(p);
-      const forecast = FORMS[decision.previewTargetFormId];
+      const forecast = FORMS[decision.previewTargetFormId]; const secret = this.getSecretForm();
       if (!forecast) {
         this.showDialogue('MNÉMO-0', ['Forme finale atteinte. La prochaine transformation possible sera une renaissance volontaire.']);
         return;
@@ -4471,6 +4547,7 @@ import {
       this.showDialogue('MNÉMO-0', [
         `${decision.pathName} : ${forecast.name} est la trajectoire dominante. Stabilité des soins ${Math.round(decision.care.stability)} %, lien ${Math.round(p.bond)}, discipline ${Math.round(p.discipline)}.`,
         `${readiness} Faim, fatigue, moral, erreurs de soin et équilibre des aptitudes peuvent encore modifier la trajectoire.`,
+        ...(secret ? [`Anomalie : aucune des quatre voies n’explique ce que je lis. Indice : ${SECRET_FORMS[secret].hint}`] : []),
       ]);
     }
 
@@ -5042,7 +5119,7 @@ import {
       if (build === 'light') p.hunger = clamp(p.hunger + 3, 0, 100);
       shiftWeight(p, EFFORT.battle);
       this.advanceTime(enemy.boss ? 45 : 25);
-      const creditReward = Math.round(enemy.credits * (this.hasCityProject('beacon') ? 1.15 : 1));
+      const creditReward = Math.round(enemy.credits * (this.hasCityProject('beacon') ? 1.15 : 1) * (1 + getDistrictBalance(this.state).essor / 100));
       enemy.actualCredits = creditReward;
       this.state.credits += creditReward;
       this.state.wins[enemy.id] = (this.state.wins[enemy.id] || 0) + 1;
@@ -5207,16 +5284,23 @@ import {
       return Math.round(58 + level * level * 24 + level * 18);
     }
 
+    /** Seul un partenaire de stade 2 peut quitter les quatre voies. */
+    getSecretForm() {
+      const p = this.state.partner;
+      return FORMS[p.formId]?.stage === 2 ? findSecretForm(p, this.state.companion.techniques.known.length, this.isNight()) : null;
+    }
+
     checkEvolution(showDialogue = true) {
       const p = this.state.partner;
       const decision = evaluateEvolution(p);
-      const target = decision.targetFormId;
+      const secret = decision.eligible ? this.getSecretForm() : null;
+      const target = secret || decision.targetFormId;
       if (!target) return null;
       this.applyEvolution(target);
       if (showDialogue) {
         const evolved = FORMS[target];
         this.showDialogue('ÉVOLUTION DU LIEN', [
-          `${p.name} devient ${evolved.name} par la ${decision.pathName.toLowerCase()}.`,
+          secret ? `${p.name} quitte les quatre voies et devient ${evolved.name}.` : `${p.name} devient ${evolved.name} par la ${decision.pathName.toLowerCase()}.`,
           `Nouvelle technique : ${evolved.technique}. La stabilité des soins était de ${Math.round(decision.care.stability)} %.`,
         ]);
       }
@@ -5238,6 +5322,7 @@ import {
       if (['veilwing', 'seraph'].includes(target)) { p.spirit += 5 * stageBonus; p.maxMp += 14 * stageBonus; }
       if (['riftclaw', 'dreadmaw'].includes(target)) { p.power += 5 * stageBonus; p.speed += 3 * stageBonus; }
       if (['nexusfox', 'sovereign'].includes(target)) { p.bond = clamp(p.bond + 5, 0, 100); p.power += 2 * stageBonus; p.spirit += 2 * stageBonus; p.speed += 2 * stageBonus; }
+      for (const [stat, amount] of Object.entries(SECRET_FORMS[target]?.gift || {})) p[stat] += amount;
       this.audio.play('evolution'); this.partnerCry('joy'); this.flash = 1; this.spawnParticles(480, 270, form.color, 55, 180);
       this.updateHud();
       this.checkAchievements();
@@ -6353,11 +6438,14 @@ import {
       this.drawChronicleSeal(building, resident); this.drawPromise(building, resident);
     }
 
-    /** Lanterne d'une promesse tenue, ou bulle dorée quand l'habitant attend le joueur. */
-    drawPromise({ x, y, w, h }, resident) {
-      const { status } = getQuestStatus(resident.id, this.state);
-      if (status === 'done') drawPromiseLantern(ctx, x + 7, y + h + 6, this.elapsed);
-      else if ((status === 'available' || status === 'ready') && !this.mirrorPass) drawRequest(uiCtx, x + w / 2, y - 12, status === 'ready', this.elapsed);
+    /** Quartier choisi, lanterne d'une promesse tenue, et bulle quand l'habitant attend le joueur. */
+    drawPromise(building, resident) {
+      const { x, y, w, h } = building; const first = getQuestStatus(resident.id, this.state).status; const { status, side } = getWishStatus(resident.id, this.state);
+      const time = this.getAccessibilitySettings().reducedMotion ? 0 : this.elapsed;
+      if (side) drawDistrict(ctx, building, side, DISTRICT_WISHES[resident.id][side].prop, time);
+      if (first === 'done') drawPromiseLantern(ctx, x + 7, y + h + 6, time);
+      const waiting = [first, status].find((value) => value === 'ready' || value === 'available');
+      if (waiting && !this.mirrorPass) drawRequest(uiCtx, x + w / 2, y - 12, waiting === 'ready', time);
     }
 
     drawChronicleSeal({ x, y, w, color }, resident) {
@@ -6577,10 +6665,15 @@ import {
       drawShadow(ctx, x, y + 17, 17 + form.stage * 4, 6, .3);
       // Le gabarit se voit : silhouette élargie ou affinée, robe pâlie avec l'âge.
       const girth = clamp(1 + (getBuild(p.weight, form.stage).ratio - 1) * .3, .9, 1.16);
-      ctx.save(); ctx.translate(x, y - height); ctx.scale(girth, 1);
-      drawCreature(ctx, 0, 0, stageScale, form.style, getCoat(form.color, p.ageDays), facing, form.stage, this.elapsed, { mark: p.bond >= 85, walk: this.walk });
+      const { act } = this; const still = this.getAccessibilitySettings().reducedMotion; const time = still ? .4 : act?.time;
+      const pose = act && !this.launch ? getActPose(act.id, time) : null; const side = pose?.away ? -facing : facing; const foot = 34 * stageScale;
+      if (pose && !this.mirrorPass) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, false); ctx.restore(); }
+      ctx.save(); ctx.translate(x + (pose?.dx || 0) * facing, y - height + foot + (pose?.dy || 0)); ctx.rotate((pose?.turn || 0) * side); ctx.scale(girth * (pose?.sx || 1), pose?.sy || 1);
+      drawCreature(ctx, 0, -foot, stageScale, form.style, getCoat(form.color, p.ageDays), side, form.stage, still && pose ? 0 : this.elapsed, { mark: p.bond >= 85, walk: this.walk, attack: pose?.attack, closed: pose?.closed });
       ctx.restore();
       if (this.mirrorPass || this.launch) return;
+      if (pose) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, true); ctx.restore(); }
+      if (act?.id === 'sleep') { drawSnooze(uiCtx, x + 12 * side, y - 16 - form.stage * 5, time); return; }
       const mood = getMood(p, this.state.companion.life, this.state.timeMinutes);
       // Un besoin reste affiché ; une simple humeur ne passe que de temps en temps.
       if (mood && (['ill', 'charge', 'hungry', 'tired'].includes(mood.id) || this.elapsed % 9 < 3)) drawMood(uiCtx, x + 15, y - 46 - form.stage * 6, mood.id, this.elapsed);

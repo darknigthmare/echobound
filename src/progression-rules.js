@@ -6,6 +6,7 @@
  */
 
 import { getWeightAffinity } from './partner-body.js';
+import { SECRET_FORMS } from './secret-forms.js';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const number = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
@@ -158,7 +159,7 @@ const scoreEvolutionPaths = (partner, care, stats, targetStage) => {
  */
 export function evaluateEvolution(partner = {}) {
   const formId = String(partner.formId || '');
-  const currentStage = FORM_STAGES[formId] || 0;
+  const currentStage = FORM_STAGES[formId] || (Object.hasOwn(SECRET_FORMS, formId) ? SECRET_FORMS[formId].stage : 0);
   const requiredLevel = EVOLUTION_LEVELS[currentStage] || null;
   const level = Math.max(0, Math.floor(number(partner.level)));
   const care = evaluateCare(partner);

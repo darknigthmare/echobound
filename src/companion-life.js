@@ -7,6 +7,7 @@ import { normalizeForage } from './foraging.js';
 import { normalizeRift } from './deep-rift.js';
 import { normalizeGuide } from './first-steps.js';
 import { normalizeQuests } from './resident-quests.js';
+import { normalizeDistrict } from './district-wishes.js';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const number = (value, min, max) => (Number.isFinite(value) ? clamp(value, min, max) : min);
@@ -16,9 +17,9 @@ export const FOODS = Object.freeze({
   ration: { hunger: 35, morale: 4, styles: [] },
   lumeroot: { hunger: 22, morale: 2, styles: ['shell', 'titan'] },
   verdapple: { hunger: 22, morale: 2, styles: ['wing', 'seraph'] },
-  paleshroom: { hunger: 22, morale: 2, styles: ['mystic', 'sovereign'] },
-  glintfish: { hunger: 30, morale: 3, styles: ['feral', 'dread'] },
-  emberfig: { hunger: 18, morale: 3, fatigue: 14, styles: [] },
+  paleshroom: { hunger: 22, morale: 2, styles: ['mystic', 'sovereign', 'wraith'] },
+  glintfish: { hunger: 30, morale: 3, styles: ['feral', 'dread', 'serpent'] },
+  emberfig: { hunger: 18, morale: 3, fatigue: 14, styles: ['scarab', 'fungus'] },
 });
 export const favouriteFood = (style) => Object.keys(FOODS).find((id) => FOODS[id].styles.includes(style)) || null;
 
@@ -37,6 +38,7 @@ const TALK_COOLDOWN = 60;
 export function normalizeCompanion(raw, { veteran = false } = {}) {
   const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const life = source.life && typeof source.life === 'object' ? source.life : {};
+  const quests = normalizeQuests(source.quests);
   return {
     life: {
       charge: number(life.charge, 0, 100),
@@ -47,7 +49,8 @@ export function normalizeCompanion(raw, { veteran = false } = {}) {
     techniques: normalizeTechniques(source.techniques),
     forage: normalizeForage(source.forage),
     rift: normalizeRift(source.rift),
-    quests: normalizeQuests(source.quests),
+    quests,
+    district: normalizeDistrict(source.district, quests.done),
     guide: normalizeGuide(source.guide || { off: veteran }),
   };
 }

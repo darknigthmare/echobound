@@ -23,6 +23,29 @@ Dix conseils, un seul à la fois, sous l'objectif. Chacun se valide par le geste
 
 Chaque habitant recruté a une demande : « ! » au-dessus de son service pour l'écouter, coche verte pour la rendre. Le Journal en tient la liste. Une promesse tenue verse sa récompense une fois et allume une lanterne devant le service, y compris au Nouveau Cycle+.
 
+## Quartiers
+
+Une première promesse tenue ouvre une seconde demande, plus longue. Une fois remplie, tu choisis l'avenir du quartier, définitivement : **refuge** (lierre ; +0,25 lien et −1 faim par nuit au Cœur, par quartier) ou **essor** (fanions ; +1 % de crédits par victoire, par quartier). Chaque choix pose un objet différent devant le service. Une ancienne sauvegarde commence sans aucun choix.
+
+## Formes secrètes
+
+Quatre formes s'ajoutent aux onze, au passage du stade 2 au stade 3 (niveau 10), selon la vie menée. Le Codex donne leurs indices et Mnémo-0 prévient quand l'une d'elles attend. Une forme secrète remplace alors celle des quatre voies.
+
+| Forme | Condition |
+|---|---|
+| Scarabée du Zénith | corps équilibré, lien 85, 14 techniques |
+| Vouivre des Seuils | corps svelte, 5 techniques |
+| Doyen des Mousses | corps massif, 12 jours |
+| Veilleur Sans Aube | 12 jours, victoire de nuit |
+
+## Gestes
+
+Le partenaire mange dans son assiette, dort (sous la tente en expédition), boude ou joue à la balle. À l'arrêt, son geste reflète son état réel. Tout est visuel et s'interrompt au premier pas ; la réduction des mouvements fige la pose.
+
+## Musique
+
+`src/score.js` contient la partition : un thème par lieu, une version nocturne, et trois musiques de combat (affrontement, Gardien, Architecte) dans la tonalité du lieu. La cité gagne des instruments au 4e, au 8e et au 12e habitant. Le réglage Musique du menu s'applique.
+
 ## Voix
 
 Quinze timbres, un par famille, déclinés par le nom de chaque espèce : appel, joie, douleur, tristesse et chute. Tout est synthétisé par `src/creature-voice.js`, sans fichier sonore, et suit le volume des effets. Le Codex permet de réécouter les espèces vaincues.
@@ -45,4 +68,4 @@ Quinze timbres, un par famille, déclinés par le nom de chaque espèce : appel,
 
 ## Données
 
-Tout tient dans une seule clé de sauvegarde, `companion`, à schéma fermé (`src/companion-life.js`). Les parties antérieures la reçoivent vide. La mise de la Faille est recalculée depuis le palier au chargement. `tests/companion.test.mjs` et `tests/partner-growth.test.mjs` couvrent règles, accès, sauvegarde, interruption et dessin des menus.
+Tout tient dans une seule clé de sauvegarde, `companion`, à schéma fermé (`src/companion-life.js`). Les parties antérieures la reçoivent vide. La mise de la Faille est recalculée depuis le palier au chargement. `tests/companion.test.mjs`, `tests/partner-growth.test.mjs` et `tests/living-city.test.mjs` couvrent règles, accès, sauvegarde, interruption et dessin des menus.
