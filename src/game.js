@@ -57,6 +57,35 @@ import {
   emitAmbientTone,
 } from './audio-director.js';
 import {
+  getForecast,
+  getSun,
+  getWeather,
+  getWeatherTechniqueMultiplier,
+} from './weather-system.js';
+import {
+  buildTerrainField,
+  sampleWater,
+  structureLift,
+} from './terrain-field.js';
+import {
+  createRenderEngine,
+  deriveAtmosphere,
+} from './render-engine.js';
+import {
+  RESIDENT_RECORDS,
+  getCityConversation,
+  getGatheringSpot,
+  getWelcome,
+} from './city-life.js';
+import {
+  PRESENTATION_KEY,
+  PRESENTATION_OPTIONS,
+  cyclePresentation,
+  describePresentation,
+  readPresentation,
+} from './presentation-settings.js';
+import { WeatherAudio } from './weather-audio.js';
+import {
   SAVE_VALUE_LIMITS,
   boundedInteger,
   boundedNumber,
@@ -271,8 +300,9 @@ import {
     touchMenu: document.getElementById('touch-menu'),
   };
 
-  const ctx = DOM.canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
+  // Le canvas historique porte l'interface dessinée. En rendu avancé, `ctx` vise la couche de créatures.
+  const uiCtx = DOM.canvas.getContext('2d');
+  let ctx = uiCtx;
 
   const STARTERS = [
     {
@@ -909,6 +939,8 @@ import {
       this.directorSettingsSignature = `${this.muted}|false`;
       this.ambientQueue = [];
       this.ambientTheme = 'city';
+      this.presentation = readPresentation(gameStorage);
+      this.weather = new WeatherAudio(this);
       DOM.mute.textContent = this.muted ? '×' : '♪';
       DOM.mute.setAttribute('aria-pressed', String(this.muted));
       const unlock = () => this.ensure();
@@ -964,19 +996,24 @@ import {
     }
 
     chord(notes, duration = 0.3, type = 'sine', volume = 0.08) {
-      notes.forEach((note, index) => setTimeout(() => this.tone(note, duration, type, volume, note * 0.02), index * 35));
+      notes.forEach((note, index) => setTimeout(() => this.effect(note, duration, type, volume, note * 0.02), index * 35));
+    }
+
+    effect(freq, duration, type, volume, slide = 0) {
+      const level = this.presentation.effects / 100;
+      if (level > 0) this.tone(freq, duration, type, volume * level, slide);
     }
 
     play(name) {
       const sounds = {
-        ui: () => this.tone(620, 0.055, 'square', 0.07, 80),
-        cancel: () => this.tone(280, 0.07, 'triangle', 0.08, -80),
-        hit: () => { this.tone(110, 0.11, 'sawtooth', 0.14, -55); this.tone(70, 0.08, 'square', 0.08, -20); },
-        skill: () => { this.tone(330, 0.2, 'sine', 0.11, 510); this.tone(650, 0.17, 'triangle', 0.07, 180); },
+        ui: () => this.effect(620, 0.055, 'square', 0.07, 80),
+        cancel: () => this.effect(280, 0.07, 'triangle', 0.08, -80),
+        hit: () => { this.effect(110, 0.11, 'sawtooth', 0.14, -55); this.effect(70, 0.08, 'square', 0.08, -20); },
+        skill: () => { this.effect(330, 0.2, 'sine', 0.11, 510); this.effect(650, 0.17, 'triangle', 0.07, 180); },
         heal: () => this.chord([440, 554, 659], 0.26, 'sine', 0.07),
         victory: () => this.chord([392, 523, 659, 784], 0.35, 'triangle', 0.09),
         recruit: () => this.chord([261, 392, 523, 659], 0.5, 'sine', 0.08),
-        portal: () => { this.tone(120, 0.45, 'sine', 0.12, 700); this.tone(900, 0.25, 'triangle', 0.05, -400); },
+        portal: () => { this.effect(120, 0.45, 'sine', 0.12, 700); this.effect(900, 0.25, 'triangle', 0.05, -400); },
         discovery: () => this.chord([293.66, 440, 587.33], .38, 'sine', .065),
         evolution: () => this.chord([220, 330, 440, 660, 880], 0.75, 'sine', 0.08),
         defeat: () => this.chord([220, 185, 147], 0.45, 'sawtooth', 0.06),
@@ -986,12 +1023,12 @@ import {
 
     update(theme, nowSeconds, reducedMotion = false, active = true) {
       const now = Math.max(0, Number(nowSeconds) || 0);
-      const settingsSignature = `${this.muted}|${Boolean(reducedMotion)}`;
+      const settingsSignature = `${this.muted}|${Boolean(reducedMotion)}|${this.presentation.music}`;
       if (settingsSignature !== this.directorSettingsSignature) {
         this.director.setSettings({
           muted: this.muted,
           master: 1,
-          ambience: .58,
+          ambience: .58 * this.presentation.music / 100,
           sfx: 1,
           reducedMotion,
         });
@@ -1242,7 +1279,12 @@ import {
       this.lastRenderTime = 0;
       this.visualGradientCache = new Map();
       this.prefer30Fps = navigator.maxTouchPoints > 0 || window.matchMedia?.('(pointer: coarse)').matches || false;
+      this.wind = 0;
+      this.lightning = 0;
+      this.nextLightning = 6;
+      this.frameCost = { total: 0, count: 0 };
       this.applyAccessibilitySettings();
+      this.initRenderer();
       this.bindUi();
       this.buildStarterCards();
       this.refreshContinueButton();
@@ -1297,6 +1339,8 @@ import {
       DOM.accessibilityButton.addEventListener('click', () => this.openAccessibilityPanel());
       DOM.accessibilityClose.addEventListener('click', () => this.closeAccessibilityPanel());
       DOM.accessibilityPanel.addEventListener('click', (event) => {
+        const presentation = event.target.closest('[data-presentation-setting]');
+        if (presentation) this.cyclePresentationSetting(presentation.dataset.presentationSetting);
         const button = event.target.closest('[data-accessibility-setting]');
         if (!button) return;
         const setting = button.dataset.accessibilitySetting;
@@ -1833,6 +1877,21 @@ import {
         button.textContent = labels[setting];
         button.setAttribute('aria-pressed', String(active));
       });
+      DOM.accessibilityPanel.querySelectorAll('[data-presentation-setting]').forEach((button) => {
+        button.textContent = describePresentation(this.audio.presentation, button.dataset.presentationSetting);
+      });
+    }
+
+    cyclePresentationSetting(key) {
+      if (!PRESENTATION_OPTIONS.includes(key)) return;
+      this.audio.presentation = cyclePresentation(this.audio.presentation, key);
+      try { gameStorage.setItem(PRESENTATION_KEY, JSON.stringify(this.audio.presentation)); } catch {
+        gameStorage.useMemory();
+        gameStorage.setItem(PRESENTATION_KEY, JSON.stringify(this.audio.presentation));
+      }
+      if (key === 'graphics') this.initRenderer();
+      if (key === 'effects') this.audio.play('ui');
+      this.refreshAccessibilityControls();
     }
 
     openAccessibilityPanel() {
@@ -1965,8 +2024,11 @@ import {
       const reducedMotion = this.getAccessibilitySettings().reducedMotion;
       if (!reducedMotion) this.elapsed += dt;
       this.update(dt);
+      this.updateSky(dt, reducedMotion);
       const renderInterval = reducedMotion || this.prefer30Fps ? 1000 / 30 : 0;
       if (!renderInterval || this.lastRenderTime === 0 || now - this.lastRenderTime >= renderInterval) {
+        this.regulateResolution(now - this.lastRenderTime, renderInterval);
+        this.renderDelta = Math.min(.05, (now - this.lastRenderTime) / 1000);
         this.render();
         this.lastRenderTime = renderInterval
           ? now - ((now - this.lastRenderTime) % renderInterval)
@@ -2176,6 +2238,9 @@ import {
             range: 58, label: `${building.label} · ${resident.name}`,
           });
         }
+        if (this.state.recruited.length >= 2) {
+          list.push({ type: 'gathering', id: 'gathering', x: 580, y: 348, range: 34, label: 'Écouter les habitants' });
+        }
         for (const portal of this.getCityPortals()) list.push(portal);
       } else {
         if (map.exit) {
@@ -2303,6 +2368,8 @@ import {
       } else if (entity.type === 'building') {
         const resident = RESIDENTS[entity.id];
         if (resident) this.openService(resident.service, resident.name);
+      } else if (entity.type === 'gathering') {
+        this.listenToCity();
       } else if (entity.type === 'portal') {
         if (!entity.unlocked) {
           if (entity.target === 'void') this.toast('Il faut 100 points de cité, les quatre Éclats et Khepri-7 pour briser le dernier sceau.', 3800);
@@ -2338,6 +2405,12 @@ import {
       } else if (entity.type === 'boss') {
         this.startFinalBattle();
       }
+    }
+
+    listenToCity() {
+      const lines = getCityConversation(this.state.recruited, this.state.timeMinutes, this.getWeather().id);
+      if (!lines) return;
+      this.showDialogue('PLACE DU CŒUR', lines.map(([id, text]) => `${RESIDENTS[id].name} — « ${text} »`), () => DOM.canvas.focus());
     }
 
     changeMap(target, x = null, y = null, facing = null, timeCost = 18) {
@@ -2755,7 +2828,12 @@ import {
       const present = () => {
         this.audio.play('recruit');
         this.flash = 1;
-        this.showDialogue(resident.name, [resident.recruit, `Nouveau service à Nox Arca : ${BUILDINGS[resident.building]?.label || resident.title}.`], () => {
+        const welcome = getWelcome(id, this.state.recruited);
+        this.showDialogue(resident.name, [
+          resident.recruit,
+          `Nouveau service à Nox Arca : ${BUILDINGS[resident.building]?.label || resident.title}. ${RESIDENT_RECORDS[id].change}`,
+          ...(welcome ? [`${RESIDENTS[welcome.speakerId].name} — « ${welcome.text} »`] : []),
+        ], () => {
           this.toast(`${resident.name} a rejoint Nox Arca · Cité ${this.getCityScore()}.`, 3200);
           if (finalGateOpened) this.showFinalUnlockDialogue();
           else DOM.canvas.focus();
@@ -3100,7 +3178,8 @@ import {
         : (p.morale >= 82 ? 'Inspiré · soins' : 'Stable · soins');
       const needSeverity = activeNeeds[0]?.severity || 'stable';
       const mapName = MAPS[this.state.map]?.name || 'NOX ARCA';
-      const clock = formatTime(this.state.timeMinutes).label;
+      const weather = this.getWeather();
+      const clock = `${formatTime(this.state.timeMinutes).label} · ${weather.icon} ${weather.name}`;
       const objective = this.getObjective();
       const signature = [
         this.mode, p.name, p.formId, Math.ceil(p.hp), p.maxHp, Math.ceil(p.mp), p.maxMp,
@@ -3298,7 +3377,8 @@ import {
             <div class="resident-icon">${BUILDINGS[resident.building]?.icon || '◈'}</div>
             <div class="resident-copy">
               <strong>${recruited ? resident.name : '???'} · ${recruited ? resident.title : 'Habitant à retrouver'}</strong>
-              <small>${recruited ? `Service : ${BUILDINGS[resident.building]?.label}. ${resident.score} points d’écho.` : resident.hint}</small>
+              <small>${recruited ? `${RESIDENT_RECORDS[resident.id].service} ${resident.score} points d’écho.` : resident.hint}</small>
+              <small>${recruited ? `En ville : ${RESIDENT_RECORDS[resident.id].change}` : `Condition : ${RESIDENT_RECORDS[resident.id].condition}`}</small>
             </div>
             <span class="badge ${recruited ? 'ok' : 'locked'}">${recruited ? 'RECRUTÉ' : (WORLD_LAYOUTS[resident.region]?.name || resident.region || resident.map).toUpperCase()}</span>
           </div>
@@ -3332,6 +3412,7 @@ import {
       const currentRegion = this.getCurrentRegionId();
       DOM.menuContent.innerHTML = `
         <article class="data-card" style="margin-bottom:12px"><h3>OBJECTIF ACTUEL</h3><p style="color:var(--text)">${escapeHtml(this.getObjective())}</p></article>
+        ${this.renderForecast(mapInfo)}
         <section class="expedition-journal" aria-label="Carnet de route des expéditions">
           <h3>CARNET DE ROUTE</h3>
           <p>Chaque région se traverse en cinq secteurs. Les lieux se révèlent à votre passage ; les victoires distinctes ouvrent les sceaux. Un raccourci ouvert reste disponible pour le retour.</p>
@@ -3356,6 +3437,16 @@ import {
           ${LORE.map((entry, index) => `<article class="data-card"><h3>${this.getShardCount() > index || index === 0 ? entry.title : 'ARCHIVE CORROMPUE'}</h3><p>${this.getShardCount() > index || index === 0 ? entry.text : 'Réunir davantage d’Éclats mnésiques pour restaurer ce fragment.'}</p></article>`).join('')}
         </div>
       `;
+    }
+
+    renderForecast(mapInfo) {
+      const places = [{ id: 'city', name: 'Nox Arca' }, ...mapInfo.filter((map) => map.unlocked)];
+      const rows = places.map((place) => {
+        const [now, ...later] = getForecast(place.id, this.state.timeMinutes, 4);
+        const steps = later.map(({ startMinutes, kind }) => `${formatTime(startMinutes).label.split(' · ')[1]} ${kind.icon} ${kind.name}`);
+        return `<div class="stat-row forecast-row"><span>${place.name}<small>${steps.join(' · ')}</small></span><b>${now.kind.icon} ${now.kind.name}</b></div>`;
+      }).join('');
+      return `<article class="data-card" style="margin-bottom:12px"><h3>OBSERVATOIRE DU CIEL</h3><p>${this.getWeather().note} Le temps n’avance qu’avec la partie ; le Cœur permet de veiller trois heures.</p>${rows}</article>`;
     }
 
     renderChronicleJournal() {
@@ -3456,6 +3547,7 @@ import {
           <button data-menu-action="toggle-reduced-motion">${this.state.settings.reducedMotion ? 'RÉACTIVER LES ANIMATIONS' : 'RÉDUIRE LES ANIMATIONS'}</button>
           <button data-menu-action="toggle-contrast">${this.state.settings.highContrast ? 'CONTRASTE NORMAL' : 'CONTRASTE RENFORCÉ'}</button>
           <button data-menu-action="toggle-large-text">${this.state.settings.largeText ? 'TAILLE DE TEXTE NORMALE' : 'AGRANDIR LE TEXTE'}</button>
+          ${PRESENTATION_OPTIONS.map((key) => `<button data-menu-action="presentation:${key}">${describePresentation(this.audio.presentation, key)}</button>`).join('')}
           <button data-menu-action="fullscreen">PLEIN ÉCRAN</button>
           ${this.state.finalBossDefeated ? '<button data-menu-action="new-cycle">CHOISIR UN NOUVEAU CYCLE +</button>' : ''}
           <button data-menu-action="return-title">RETOUR À L’ÉCRAN TITRE</button>
@@ -3526,6 +3618,10 @@ import {
       } else if (action === 'toggle-audio') {
         this.audio.toggle();
         this.renderMenu();
+      } else if (action.startsWith('presentation:')) {
+        this.cyclePresentationSetting(action.slice(13));
+        this.renderMenu();
+        requestAnimationFrame(() => DOM.menuContent.querySelector(`[data-menu-action="${action}"]`)?.focus());
       } else if (action === 'toggle-reduced-motion') {
         this.state.settings.reducedMotion = !this.state.settings.reducedMotion;
         this.applyAccessibilitySettings(); this.renderMenu(); this.saveGame(false);
@@ -3652,6 +3748,7 @@ import {
         const currentDay = formatTime(this.state.timeMinutes).day;
         const alreadySlept = Number(this.state.lastSleepDay || 0) === currentDay;
         html += this.serviceButton('sleep', 'Dormir jusqu’au matin', 'Restaure PV et PE, réduit presque toute la fatigue et fait avancer le temps. Une récupération complète est possible une fois par jour.', alreadySlept ? 'DÉJÀ REPOSÉ AUJOURD’HUI' : 'GRATUIT', alreadySlept);
+        html += this.serviceButton('wait', 'Veiller trois heures', 'Laisse passer un changement de ciel auprès du Cœur. Faim et fatigue progressent normalement.', `${this.getWeather().next.icon} ENSUITE : ${this.getWeather().next.name.toUpperCase()}`);
         html += this.serviceButton('feed', 'Donner une ration', `Faim actuelle : ${Math.round(p.hunger)} / 100.`, `RATIONS : ${this.state.inventory.ration || 0}`, (this.state.inventory.ration || 0) <= 0);
         html += this.serviceButton('core-heal', 'Synchronisation du Cœur', 'Restaure 35 % des PV et PE sans faire passer la journée.', '25 CRÉDITS', this.state.credits < 25 || (p.hp >= p.maxHp && p.mp >= p.maxMp));
         for (const id of CORE_SUPPLIES) {
@@ -3846,6 +3943,9 @@ import {
         this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
         p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
         this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.');
+      } else if (action === 'wait') {
+        this.advanceTime(180);
+        this.toast(`Trois heures ont passé. ${this.getWeather().name} sur Nox Arca.`);
       } else if (action === 'feed') {
         this.useItem('ration');
       } else if (action === 'core-heal') {
@@ -4242,7 +4342,8 @@ import {
         const spiritDamage = profile.scaling === 'spirit' || profile.scaling === 'hybrid';
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
         const guardBroken = enemyWasGuarding && profile.effect.breaksEnemyGuard === true;
-        const damage = this.calculateDamage(techniqueActor, b.enemy, profile.damageMultiplier, spiritDamage, enemyWasGuarding && !guardBroken, profile);
+        const weatherBonus = getWeatherTechniqueMultiplier(this.getWeather(), form.style);
+        const damage = this.calculateDamage(techniqueActor, b.enemy, profile.damageMultiplier * weatherBonus, spiritDamage, enemyWasGuarding && !guardBroken, profile);
         const resolution = resolveTechnique({
           formId: p.formId,
           actor: p,
@@ -4256,6 +4357,7 @@ import {
         this.gainBattleSync(profile.syncGain + (damage.critical ? 5 : 0));
         const effectNotes = [];
         if (guardBroken) effectNotes.push('garde ennemie brisée');
+        if (weatherBonus > 1) effectNotes.push(`${this.getWeather().name.toLowerCase()} favorable`);
         if (resolution.effect.hpRestored) effectNotes.push(`+${Math.round(resolution.effect.hpRestored)} PV`);
         if (resolution.effect.mpRestored) effectNotes.push(`+${Math.round(resolution.effect.mpRestored)} PE`);
         if (resolution.effect.enemyPowerReduced) effectNotes.push('puissance ennemie réduite');
@@ -4371,7 +4473,7 @@ import {
       DOM.battleLog.textContent = b.log;
       DOM.battleAllyName.textContent = `${p.name} · NIV. ${p.level}`;
       DOM.battleAllyHp.style.width = pct(p.hp, p.maxHp);
-      DOM.battleAllyStatus.textContent = b.allyGuard ? `EN GARDE · SYNCHRO ${Math.floor(b.sync)}%` : p.fatigue > 85 ? `ÉPUISÉ · SYNCHRO ${Math.floor(b.sync)}%` : `PE ${Math.ceil(p.mp)}/${p.maxMp} · SYNCHRO ${Math.floor(b.sync)}%`;
+      DOM.battleAllyStatus.textContent = b.allyGuard ? `EN GARDE · SYNCHRO ${Math.floor(b.sync)}%` : p.fatigue > 85 ? `ÉPUISÉ · SYNCHRO ${Math.floor(b.sync)}%` : `PV ${Math.ceil(p.hp)}/${p.maxHp} · PE ${Math.ceil(p.mp)}/${p.maxMp} · SYNCHRO ${Math.floor(b.sync)}%`;
       DOM.battleEnemyName.textContent = `${b.enemy.name} · NIV. ${b.enemy.level}`;
       DOM.battleEnemyHp.style.width = pct(b.enemy.hp, b.enemy.maxHp);
       DOM.battleEnemyStatus.textContent = b.enemyGuard ? 'EN GARDE' : b.enemy.final && b.enemy.phaseTwo ? 'PHASE D’ANNULATION' : 'HOSTILE';
@@ -4626,20 +4728,263 @@ import {
       });
     }
 
+    getWeather(theme = null) {
+      const key = theme || MAPS[this.state?.map]?.theme || 'city';
+      return getWeather(key, this.state?.timeMinutes || 0);
+    }
+
+    /** Prépare WebGL2 selon la préférence ; toute impossibilité ramène au rendu 2D complet. */
+    initRenderer() {
+      const graphics = this.audio.presentation.graphics;
+      if (graphics === 'classic') {
+        this.releaseRenderer();
+        return;
+      }
+      const quality = graphics === 'auto' ? 'high' : graphics;
+      if (!this.gpu) {
+        const canvas = document.createElement('canvas');
+        canvas.id = 'game-gpu';
+        canvas.setAttribute('aria-hidden', 'true');
+        this.gpu = createRenderEngine(canvas, { quality });
+        if (!this.gpu) return;
+        this.gpuCanvas = canvas;
+        DOM.canvas.before(canvas);
+        document.body.classList.add('gpu-active');
+      }
+      this.gpu.setQuality(quality);
+      this.gpu.setResolutionScale(1);
+      this.frameCost = { total: 0, count: 0 };
+      this.terrainKey = '';
+    }
+
+    releaseRenderer() {
+      this.gpuCanvas?.remove();
+      this.gpuCanvas = null;
+      this.gpu = null;
+      this.terrain = null;
+      this.terrainKey = '';
+      ctx = uiCtx;
+      document.body.classList.remove('gpu-active');
+    }
+
+    /** En mode automatique, la définition baisse avant la fluidité, sans remonter pour éviter les oscillations. */
+    regulateResolution(milliseconds, targetInterval) {
+      if (!this.gpu || this.audio.presentation.graphics !== 'auto' || milliseconds > 400 || milliseconds <= 0) return;
+      this.frameCost.total += milliseconds;
+      this.frameCost.count += 1;
+      if (this.frameCost.count < 75) return;
+      const average = this.frameCost.total / this.frameCost.count;
+      this.frameCost = { total: 0, count: 0 };
+      if (average <= Math.max(23, targetInterval * 1.35)) return;
+      if (this.gpu.resolutionScale > .55) this.gpu.setResolutionScale(this.gpu.resolutionScale - .15);
+      else if (this.gpu.quality !== 'eco') this.gpu.setQuality('eco');
+    }
+
+    updateSky(dt, reducedMotion) {
+      const inPlay = Boolean(this.state) && ['world', 'battle', 'ending'].includes(this.mode);
+      const { channels } = this.getWeather(inPlay ? null : 'city');
+      if (!reducedMotion) this.wind += dt * (.12 + channels.wind * 1.5);
+      this.lightning = reducedMotion ? 0 : Math.max(0, this.lightning - dt * 2.6);
+      if (inPlay && channels.storm > .35) {
+        this.nextLightning -= dt;
+        if (this.nextLightning <= 0) {
+          this.nextLightning = rand(6, 15);
+          if (!reducedMotion) this.lightning = .7;
+          this.audio.weather.thunder(this.audio.presentation.weather / 100 * channels.storm);
+        }
+      }
+      const player = this.state?.player;
+      const nearWater = this.mode === 'world' && player && this.terrain
+        ? Math.max(sampleWater(this.terrain, player.x, player.y), sampleWater(this.terrain, player.x - 60, player.y), sampleWater(this.terrain, player.x + 60, player.y), sampleWater(this.terrain, player.x, player.y + 50)) : 0;
+      this.audio.weather.update({
+        channels: inPlay ? channels : { rain: 0, wind: 0, dust: 0 },
+        water: nearWater, volume: this.audio.presentation.weather / 100, time: this.elapsed,
+      });
+    }
+
+    getBuildingSites() {
+      return Object.entries(BUILDINGS).map(([id, building]) => ({
+        id, ...building,
+        built: this.state.recruited.some((residentId) => RESIDENTS[residentId]?.building === id),
+      }));
+    }
+
+    /** Relief et décor gravé ne sont reconstruits qu'à l'entrée d'une carte ou après un recrutement. */
+    prepareTerrain(map) {
+      const sites = map.id === 'city' ? this.getBuildingSites() : [];
+      const key = `${map.id}:${sites.filter(({ built }) => built).map(({ id }) => id).join(',')}`;
+      if (key === this.terrainKey) return;
+      this.terrainKey = key;
+      this.terrain = buildTerrainField(map, sites);
+      const decal = document.createElement('canvas');
+      decal.width = W * 2; decal.height = H * 2;
+      const previous = ctx;
+      ctx = decal.getContext('2d');
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      this.drawSectorIdentity(map);
+      this.renderMapGeometry(map);
+      for (const site of sites) {
+        if (!site.built) continue;
+        ctx.fillStyle = site.color; ctx.fillRect(site.x, site.y, site.w, site.h);
+      }
+      ctx = previous;
+      this.gpu.setMap({ theme: map.theme, accent: map.accent }, this.terrain, decal);
+    }
+
+    collectLights(map) {
+      const night = 1 - getSun(this.state.timeMinutes).daylight;
+      const lights = [{ x: this.state.player.x, y: this.state.player.y - 6, radius: 150, color: '#a9dcff', power: .12 + night * .5 }];
+      const add = (x, y, radius, color, power = 1, z = 26) => lights.push({ x, y, radius, color, power, z });
+      if (map.id === 'city') {
+        add(480, 262, 300, '#8de7ff', .8 + this.getCityRank().level * .12, 40);
+        for (const portal of this.getCityPortals()) if (portal.unlocked) add(portal.x, portal.y, 150, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', 1.1);
+        for (const site of this.getBuildingSites()) if (site.built) add(site.x + site.w / 2, site.y + site.h + 12, 125, '#ffc27a', .15 + night * .9, 18);
+      } else {
+        if (map.sanctuary) add(map.sanctuary.x, map.sanctuary.y, 150, map.accent, .9);
+        if (map.shard && !this.state.flags[map.shard.collectFlag]) add(map.shard.x, map.shard.y, 190, map.accent, 1.3);
+        if (map.guardian && !this.state.flags[map.guardian.defeatFlag]) add(map.guardian.x, map.guardian.y, 170, map.guardian.color, .8);
+        if (map.boss && !this.state.finalBossDefeated) add(map.boss.x, map.boss.y, 240, map.boss.color, 1.2);
+        for (const obstacle of map.obstacles || []) {
+          if (obstacle.kind === 'molten-channel' || obstacle.kind === 'smelter') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 190, '#ff7a2c', 1.5, 20);
+          else if (obstacle.kind === 'sap-pool' || obstacle.kind === 'nerve-node') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 150, map.accent, .7, 20);
+        }
+        for (const event of map.events || []) if (!this.state.flags[event.onceFlag]) add(event.trigger.x, event.trigger.y, 95, map.accent, .7);
+      }
+      return lights;
+    }
+
+    collectDrops(map, rain) {
+      const drops = [];
+      const { player } = this.state;
+      const previous = this.lastWake || player;
+      const travelled = Math.hypot(player.x - previous.x, player.y - previous.y);
+      if (travelled > 5) {
+        this.lastWake = { x: player.x, y: player.y };
+        if (travelled < 60) {
+          const depth = sampleWater(this.terrain, player.x, player.y + 14);
+          if (depth > .05) {
+            drops.push([player.x, player.y + 15, -.34]);
+            this.audio.weather.splash(this.audio.presentation.weather / 100);
+          }
+          const partner = this.partnerTrail[Math.min(11, this.partnerTrail.length - 1)];
+          if (partner) drops.push([partner.x, partner.y + 14, -.26]);
+        }
+      } else if (!this.lastWake) this.lastWake = { x: player.x, y: player.y };
+      for (const patrol of map.patrols || []) {
+        if (!this.isPatrolActive(patrol.id) || !chance(.12)) continue;
+        const position = this.getPatrolPosition(patrol);
+        drops.push([position.x, position.y + 16, -.2]);
+      }
+      for (let count = rain * 9; count > 0 && drops.length < 22; count -= 1) if (chance(count)) drops.push([rand(0, W), rand(78, H), -.16]);
+      return drops;
+    }
+
+    prepareSurface(target) {
+      target.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      target.ctx.clearRect(0, 0, target.canvas.width, target.canvas.height);
+      target.ctx.setTransform(target.canvas.width / W, 0, 0, target.canvas.height / H, 0, 0);
+    }
+
+    renderAdvanced(shakeX, shakeY) {
+      const { gpu } = this;
+      gpu.resize(Math.max(this.gpuCanvas.clientWidth, this.gpuCanvas.clientHeight * W / H), this.gpuCanvas.clientHeight, window.devicePixelRatio || 1);
+      this.prepareSurface(gpu.sprites);
+      this.prepareSurface(gpu.mirror);
+      const settings = this.getAccessibilitySettings();
+      const inWorld = Boolean(this.state) && ['world', 'ending', 'cycle-select'].includes(this.mode);
+      const inBattle = Boolean(this.state && this.battle) && this.mode === 'battle';
+      const map = inWorld || inBattle ? MAPS[this.state.map] || MAPS.city : MAPS.city;
+      // Titre : crépuscule fixe, quelle que soit la dernière partie.
+      const minutes = inWorld || inBattle ? this.state.timeMinutes : 1105;
+      const weather = inWorld || inBattle ? this.getWeather() : getWeather('city', 0);
+      const frame = {
+        time: this.elapsed, dt: settings.reducedMotion ? 0 : this.renderDelta || 0, wind: this.wind, lightning: this.lightning,
+        theme: map.theme, accent: map.accent, shake: [shakeX, shakeY], highContrast: settings.highContrast,
+        atmosphere: deriveAtmosphere(map.theme, getSun(minutes), weather, settings), lights: [], drops: [], view: 'vista',
+      };
+      ctx = gpu.sprites.ctx;
+      try {
+        if (inWorld) {
+          this.prepareTerrain(map);
+          this.renderWorldEntities(map);
+          frame.view = 'world';
+          frame.lights = this.collectLights(map);
+          frame.drops = frame.dt ? this.collectDrops(map, frame.atmosphere.rain) : [];
+          if (map.region) this.renderSectorProgress(map);
+        } else if (inBattle) {
+          this.renderBattleActors();
+          frame.stage = [480, 344, 390, 98];
+          const form = FORMS[this.state.partner.formId] || FORMS.mote_feral;
+          frame.burst = [600, 270, Math.max(0, this.battle.skillBurst) * (settings.reducedMotion ? .3 : 1.6)];
+          frame.burstColor = form.color;
+        } else {
+          frame.stage = [716, 386, 150, 34];
+          this.renderTitleGuardian();
+        }
+        this.renderParticles();
+      } finally {
+        ctx = uiCtx;
+      }
+      gpu.render(frame);
+    }
+
+    renderTitleGuardian() {
+      const draw = () => drawMonster(ctx, 716, 318, 1.7, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
+      this.drawMirrored(424, draw);
+      draw();
+    }
+
+    /** Reflet : la créature est redessinée renversée autour du point où elle touche l'eau. */
+    drawMirrored(foot, draw) {
+      const previous = ctx;
+      ctx = this.gpu.mirror.ctx;
+      this.mirrorPass = true;
+      ctx.save();
+      ctx.translate(0, foot * 2);
+      ctx.scale(1, -1);
+      draw();
+      ctx.restore();
+      this.mirrorPass = false;
+      ctx = previous;
+    }
+
     render() {
+      if (this.gpu?.lost) {
+        this.releaseRenderer();
+        this.toast('Le rendu avancé s’est interrompu : passage en image classique, partie intacte.', 5000);
+      }
+      const viewWidth = DOM.canvas.clientWidth || W;
+      const viewHeight = DOM.canvas.clientHeight || H;
+      const pixels = clamp(Math.max(viewWidth / W, viewHeight / H) * (window.devicePixelRatio || 1), 1, 2);
+      // Portrait : cadrage mobile centré sur le joueur (voir object-position dans styles.css).
+      const visible = Math.min(W, H * viewWidth / viewHeight);
+      const focus = this.mode === 'title' || !this.state ? W / 2 : this.state.player.x;
+      const viewX = visible < W - 1 ? Math.round(clamp((focus - visible / 2) / (W - visible), 0, 1) * 1000) / 10 : 50;
+      if (viewX !== this.viewX) { this.viewX = viewX; DOM.canvas.parentElement?.style.setProperty('--view-x', `${viewX}%`); }
+      const width = Math.round(W * pixels);
+      if (DOM.canvas.width !== width) { DOM.canvas.width = width; DOM.canvas.height = Math.round(H * pixels); }
+      uiCtx.setTransform(width / W, 0, 0, width / W, 0, 0);
+      if (this.gpu) uiCtx.clearRect(0, 0, W, H);
       ctx.save();
       const motionScale = this.getAccessibilitySettings().reducedMotion ? 0 : 1;
       const shakeX = this.shake > 0 ? rand(-6, 6) * this.shake * motionScale : 0;
       const shakeY = this.shake > 0 ? rand(-4, 4) * this.shake * motionScale : 0;
       ctx.translate(shakeX, shakeY);
 
-      if (this.state && (this.mode === 'world' || this.mode === 'battle' || this.mode === 'ending')) {
+      if (this.gpu) {
+        try {
+          this.renderAdvanced(shakeX, shakeY);
+        } catch (error) {
+          console.error('Rendu avancé interrompu, retour au rendu 2D.', error);
+          this.releaseRenderer();
+        }
+      } else if (this.state && (this.mode === 'world' || this.mode === 'battle' || this.mode === 'ending')) {
         if (this.mode === 'battle' && this.battle) this.renderBattle();
         else this.renderWorld();
       } else {
         this.renderTitleBackdrop();
       }
-      this.renderParticles();
+      if (!this.gpu) this.renderParticles();
       ctx.restore();
 
       if (this.flash > 0) {
@@ -4677,19 +5022,28 @@ import {
       const map = MAPS[this.state.map] || MAPS.city;
       this.renderMapBackground(map);
       this.renderMapGeometry(map);
+      this.renderWorldEntities(map);
+      this.renderAmbientParticles(map);
+      this.renderDayNight(map);
+      if (map.region) this.renderSectorProgress(map);
+    }
 
+    renderWorldEntities(map) {
       const drawables = [];
+      if (this.gpu) this.addOccluders(map, drawables);
       if (map.id === 'city') {
-        drawables.push({ y: 20, draw: () => this.drawCityProjectEffects() });
-        drawables.push({ y: 300, draw: () => this.drawCore() });
-        for (const portal of this.getCityPortals()) drawables.push({ y: portal.y, draw: () => this.drawPortal(portal.x, portal.y, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', portal.unlocked, portal.target) });
-        for (const residentId of this.state.recruited) {
+        drawables.push({ y: 20, foot: null, draw: () => this.drawCityProjectEffects() });
+        drawables.push({ y: 300, foot: 318, draw: () => this.drawCore() });
+        for (const portal of this.getCityPortals()) drawables.push({ y: portal.y, foot: portal.y + 44, draw: () => this.drawPortal(portal.x, portal.y, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', portal.unlocked, portal.target) });
+        this.state.recruited.forEach((residentId, index) => {
           const resident = RESIDENTS[residentId];
           const building = resident && BUILDINGS[resident.building];
-          if (!resident || !building) continue;
-          drawables.push({ y: building.y + building.h, draw: () => this.drawBuilding(building, resident) });
-          drawables.push({ y: building.y + building.h + 24, draw: () => drawMonster(ctx, building.x + building.w / 2, building.y + building.h + 23, .43, resident.style, resident.color, 1, 1, this.elapsed) });
-        }
+          if (!resident || !building) return;
+          drawables.push({ y: building.y + building.h, foot: null, draw: () => this.drawBuilding(building, resident) });
+          const spot = getGatheringSpot(index, this.state.timeMinutes, this.state.recruited.length)
+            || { x: building.x + building.w / 2, y: building.y + building.h + 23 };
+          drawables.push({ y: spot.y, draw: () => drawMonster(ctx, spot.x, spot.y, .43, resident.style, resident.color, spot.x > 480 ? -1 : 1, 1, this.elapsed) });
+        });
       } else {
         if (map.exit) this.drawExit(map.exit, map.accent);
         if (map.region && map.role === 'entry') this.drawExit({ x: 430, y: 503, w: 100, h: 30 }, map.accent);
@@ -4760,11 +5114,26 @@ import {
       const trailPoint = this.partnerTrail[Math.min(11, this.partnerTrail.length - 1)] || this.state.player;
       drawables.push({ y: trailPoint.y, draw: () => this.drawPartnerWorld(trailPoint.x, trailPoint.y) });
       drawables.push({ y: this.state.player.y, draw: () => this.drawPlayer(this.state.player.x, this.state.player.y) });
-      drawables.sort((a, b) => a.y - b.y).forEach((entry) => entry.draw());
+      drawables.sort((a, b) => a.y - b.y).forEach((entry) => {
+        entry.draw();
+        if (this.gpu && entry.foot !== null) this.drawMirrored(entry.foot ?? entry.y + 16, entry.draw);
+      });
+    }
 
-      this.renderAmbientParticles(map);
-      this.renderDayNight(map);
-      if (map.region) this.renderSectorProgress(map);
+    /** Efface la partie des créatures située derrière un volume plus haut qu'elles. */
+    addOccluders(map, drawables) {
+      const hide = (x, y, w, h, lift) => drawables.push({
+        y: y + h * .5, foot: null,
+        draw: () => {
+          ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = .82;
+          roundRect(ctx, x + 2, y - lift + 3, w - 4, h + lift - 5, 8); ctx.fill(); ctx.restore();
+        },
+      });
+      for (const obstacle of map.obstacles || []) {
+        const lift = structureLift(obstacle.kind) * 26;
+        if (lift > 12) hide(obstacle.x, obstacle.y, obstacle.w, obstacle.h, lift);
+      }
+      if (map.id === 'city') for (const site of this.getBuildingSites()) if (site.built) hide(site.x, site.y, site.w, site.h, 20);
     }
 
     getBackgroundGradient(key) {
@@ -5223,6 +5592,12 @@ import {
 
     drawBuilding(building, resident) {
       const { x, y, w, h, color } = building;
+      if (this.gpu) {
+        // Le volume appartient au relief ; seule l'enseigne reste dessinée.
+        this.drawEntityLabel(x + w / 2, y + h - 8, `${building.icon} ${building.label}`);
+        this.drawChronicleSeal(building, resident);
+        return;
+      }
       drawShadow(ctx, x + w / 2, y + h + 8, w * .48, 10, .34);
       ctx.save();
       const g = ctx.createLinearGradient(x, y, x, y + h);
@@ -5235,6 +5610,10 @@ import {
       ctx.fillStyle = color; ctx.font = '900 22px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(building.icon, x + w / 2, y + h / 2 - 4);
       ctx.fillStyle = '#edf6ff'; ctx.font = '800 9px system-ui'; ctx.fillText(building.label, x + w / 2, y + h - 10);
       ctx.restore();
+      this.drawChronicleSeal(building, resident);
+    }
+
+    drawChronicleSeal({ x, y, w, color }, resident) {
       const chronicle = getChronicleByService(resident.service);
       const completed = chronicle && getChronicleStatus(chronicle, this.state)?.status === 'complete';
       if (completed) {
@@ -5380,26 +5759,26 @@ import {
       const layout = WORLD_LAYOUTS[map.region];
       if (!layout) return;
       const x = 24; const y = 91;
-      ctx.save();
-      ctx.fillStyle = 'rgba(5,8,16,.78)';
-      ctx.strokeStyle = hexToRgba(map.accent, .28);
-      roundRect(ctx, x, y, 190, 36, 6); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#b9c6d8'; ctx.font = '700 8px system-ui'; ctx.textAlign = 'left';
-      ctx.fillText(`EXPÉDITION · ${progress.discovered}/${progress.total} SECTEURS`, x + 10, y + 12);
+      uiCtx.save();
+      uiCtx.fillStyle = 'rgba(5,8,16,.78)';
+      uiCtx.strokeStyle = hexToRgba(map.accent, .28);
+      roundRect(uiCtx, x, y, 216, 36, 6); uiCtx.fill(); uiCtx.stroke();
+      uiCtx.fillStyle = '#b9c6d8'; uiCtx.font = '700 8px system-ui'; uiCtx.textAlign = 'left';
+      uiCtx.fillText(`EXPÉDITION · ${progress.discovered}/${progress.total} SECTEURS`, x + 10, y + 12);
       layout.mainPath.forEach((sectorId, index) => {
         const discovered = this.state.discoveredSectors.includes(sectorId);
         const current = sectorId === map.id;
-        ctx.fillStyle = current ? '#ffffff' : discovered ? map.accent : '#3c4556';
-        ctx.beginPath(); ctx.arc(x + 14 + index * 28, y + 25, current ? 4.5 : 3.2, 0, TAU); ctx.fill();
+        uiCtx.fillStyle = current ? '#ffffff' : discovered ? map.accent : '#3c4556';
+        uiCtx.beginPath(); uiCtx.arc(x + 14 + index * 28, y + 25, current ? 4.5 : 3.2, 0, TAU); uiCtx.fill();
         if (index < layout.mainPath.length - 1) {
-          ctx.strokeStyle = discovered ? hexToRgba(map.accent, .5) : 'rgba(90,100,118,.3)';
-          ctx.beginPath(); ctx.moveTo(x + 19 + index * 28, y + 25); ctx.lineTo(x + 37 + index * 28, y + 25); ctx.stroke();
+          uiCtx.strokeStyle = discovered ? hexToRgba(map.accent, .5) : 'rgba(90,100,118,.3)';
+          uiCtx.beginPath(); uiCtx.moveTo(x + 19 + index * 28, y + 25); uiCtx.lineTo(x + 37 + index * 28, y + 25); uiCtx.stroke();
         }
       });
-      ctx.fillStyle = progress.guardianDefeated ? '#8bf0b2' : '#ffc975';
-      ctx.font = '800 7px system-ui';
-      ctx.fillText(progress.shardCollected ? 'ÉCLAT ACQUIS' : progress.guardianDefeated ? 'CHAMBRE OUVERTE' : 'GARDIEN ACTIF', x + 150, y + 28);
-      ctx.restore();
+      uiCtx.fillStyle = progress.guardianDefeated ? '#8bf0b2' : '#ffc975';
+      uiCtx.font = '800 7px system-ui';
+      uiCtx.fillText(progress.shardCollected ? 'ÉCLAT ACQUIS' : progress.guardianDefeated ? 'CHAMBRE OUVERTE' : 'GARDIEN ACTIF', x + 150, y + 28);
+      uiCtx.restore();
     }
 
     drawShard(x, y, color) {
@@ -5439,20 +5818,22 @@ import {
     }
 
     drawEntityLabel(x, y, title, subtitle = '') {
-      ctx.save();
-      ctx.font = '800 9px system-ui';
-      const width = Math.max(ctx.measureText(title).width + 18, subtitle ? ctx.measureText(subtitle).width + 18 : 0, 74);
-      ctx.fillStyle = 'rgba(5,8,16,.83)'; ctx.strokeStyle = 'rgba(141,231,255,.17)';
-      roundRect(ctx, x - width / 2, y - 11, width, subtitle ? 28 : 17, 4); ctx.fill(); ctx.stroke();
-      ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = '#edf6ff'; ctx.fillText(title, x, y - 8);
-      if (subtitle) { ctx.font = '600 7px system-ui'; ctx.fillStyle = '#9aa9bc'; ctx.fillText(subtitle, x, y + 3); }
-      ctx.restore();
+      if (this.mirrorPass) return;
+      uiCtx.save();
+      uiCtx.font = '800 9px system-ui';
+      const width = Math.max(uiCtx.measureText(title).width + 18, subtitle ? uiCtx.measureText(subtitle).width + 18 : 0, 74);
+      uiCtx.fillStyle = 'rgba(5,8,16,.83)'; uiCtx.strokeStyle = 'rgba(141,231,255,.17)';
+      roundRect(uiCtx, x - width / 2, y - 11, width, subtitle ? 28 : 17, 4); uiCtx.fill(); uiCtx.stroke();
+      uiCtx.textAlign = 'center'; uiCtx.textBaseline = 'top'; uiCtx.fillStyle = '#edf6ff'; uiCtx.fillText(title, x, y - 8);
+      if (subtitle) { uiCtx.font = '600 7px system-ui'; uiCtx.fillStyle = '#9aa9bc'; uiCtx.fillText(subtitle, x, y + 3); }
+      uiCtx.restore();
     }
 
     drawTrackedMarker(x, y) {
-      ctx.save(); ctx.translate(x, y + Math.sin(this.elapsed * 4) * 4);
-      ctx.fillStyle = '#ffc975'; ctx.shadowBlur = 12; ctx.shadowColor = '#ffc975';
-      ctx.beginPath(); ctx.moveTo(0, 9); ctx.lineTo(-7, -4); ctx.lineTo(7, -4); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0; ctx.restore();
+      if (this.mirrorPass) return;
+      uiCtx.save(); uiCtx.translate(x, y + Math.sin(this.elapsed * 4) * 4);
+      uiCtx.fillStyle = '#ffc975'; uiCtx.shadowBlur = 12; uiCtx.shadowColor = '#ffc975';
+      uiCtx.beginPath(); uiCtx.moveTo(0, 9); uiCtx.lineTo(-7, -4); uiCtx.lineTo(7, -4); uiCtx.closePath(); uiCtx.fill(); uiCtx.shadowBlur = 0; uiCtx.restore();
     }
 
     renderAmbientParticles(map) {
@@ -5487,16 +5868,19 @@ import {
     renderBattle() {
       const map = MAPS[this.state.map] || MAPS.city;
       this.renderMapBackground(map);
-      const b = this.battle;
-      const p = this.state.partner;
-      const form = FORMS[p.formId] || FORMS.mote_feral;
       const floor = ctx.createLinearGradient(0, 280, 0, H);
       floor.addColorStop(0, 'rgba(4,7,14,.08)'); floor.addColorStop(1, 'rgba(2,3,8,.86)');
       ctx.fillStyle = floor; ctx.fillRect(0, 260, W, H - 260);
       ctx.strokeStyle = hexToRgba(map.accent, .2); ctx.lineWidth = 2;
       ctx.beginPath(); ctx.ellipse(W / 2, 342, 390, 105, 0, 0, TAU); ctx.stroke();
       for (let i = 0; i < 5; i += 1) { ctx.beginPath(); ctx.ellipse(W / 2, 342, 110 + i * 64, 30 + i * 17, 0, 0, TAU); ctx.stroke(); }
+      this.renderBattleActors();
+    }
 
+    renderBattleActors() {
+      const b = this.battle;
+      const p = this.state.partner;
+      const form = FORMS[p.formId] || FORMS.mote_feral;
       const allyX = 270 + Math.sin(Math.PI * b.allyLunge) * 95;
       const enemyX = 690 - Math.sin(Math.PI * b.enemyLunge) * 95;
       const allyY = 292 + (b.hitAlly > 0 ? rand(-4, 4) : 0);
@@ -5508,7 +5892,7 @@ import {
       drawMonster(ctx, allyX, allyY, 1.55 + form.stage * .12, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85 });
       drawMonster(ctx, enemyX, enemyY, b.enemy.final ? 2.05 : b.enemy.boss ? 1.8 : 1.55, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss });
 
-      if (b.skillBurst > 0) {
+      if (b.skillBurst > 0 && !this.gpu) {
         ctx.save(); ctx.globalCompositeOperation = 'screen';
         const g = ctx.createRadialGradient(480, 270, 0, 480, 270, 300 * b.skillBurst);
         g.addColorStop(0, 'rgba(255,255,255,.5)'); g.addColorStop(.22, hexToRgba(form.color, .32)); g.addColorStop(1, 'rgba(0,0,0,0)');

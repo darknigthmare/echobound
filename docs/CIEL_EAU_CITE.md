@@ -1,0 +1,38 @@
+# Ciel, eau et ville vivante
+
+Ce lot répond aux priorités de la [bible du jeu](BIBLE_JEU.md) et refond le rendu. La campagne 2.0.0, le format de sauvegarde et le standalone canonique sont inchangés.
+
+## Priorités de la bible
+
+| Priorité | État |
+| --- | --- |
+| 1. Fiches des douze recrues | Condition, service et changement visible dans l’onglet Cité ; accueil par un habitant déjà présent. |
+| 2. Vingt secteurs et retours | Contrôlés par les tests ; relief et eau propres à chaque secteur. |
+| 3. Quatre voies d’évolution | Explication existante conservée, couverte par les tests. |
+| 4. Combat final, conclusions, Nouveau Cycle+ | Boss vaincu et choix de la loi ouvert en navigateur, avec un partenaire renforcé pour l’essai ; conclusions couvertes par les tests. |
+| 5. Interruptions | Transactions existantes conservées, couvertes par les tests. |
+| 6. Lisibilité tactile | Image cadrée sur le joueur en portrait, combats dégagés, notifications qui ne bloquent plus les commandes. |
+
+## Règles
+
+- La météo change par tranches de 180 minutes de jeu, avec un fondu de 40 minutes. Elle dépend du territoire et de l’horloge, jamais de l’appareil. Les aurores sont nocturnes, sauf dans le Néant.
+- Le bonus de 6 % s’applique aux seules techniques du partenaire, si sa famille correspond au temps. L’adversaire n’en profite pas.
+- L’eau et le relief sont visuels : aucune collision n’a changé.
+- « Veiller trois heures » fait progresser normalement la faim et la fatigue.
+- Le mouvement réduit supprime les éclairs et le défilement du vent. Le contraste renforcé réduit la brume.
+- En qualité automatique, la définition baisse si la cadence chute.
+
+## Vérifications
+
+`npm run check` ; parcours Chromium au clavier et au tactile : nouvelle partie, marche, combat, recrutement de Brakk-9, retour, menus, rechargement. Le partenaire a été renforcé et le joueur placé près de Brakk-9 pour l’essai. Contrôle visuel des météos, des portraits et paysages mobiles, du rendu classique, du mouvement réduit et du contraste renforcé.
+
+Le test d’équilibrage de NOCTE utilise des graines fixes. Le bonus météo décale les tirages : la graine 4 échoue désormais et la graine 5 la remplace. Sur 60 graines, les campagnes interrompues passent de 14 à 12.
+
+## Reste à vérifier
+
+- Cadence sur de vraies cartes graphiques et de vrais téléphones : l’environnement d’essai n’a qu’un rendu logiciel.
+- Mélange sonore à l’oreille.
+- Campagne humaine complète, du début au Nouveau Cycle+.
+- Safari et Firefox.
+
+Hors du lot : réseau, coopération, échanges entre joueurs, et expéditions à défi proposées par l’audit de référence.

@@ -64,7 +64,7 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
   source = source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*'[^']+';\s*/gm, '');
   const startup = source.indexOf('  const game = new Game();');
   assert.ok(startup > 0, 'The isolated harness must stop before the browser startup.');
-  source = `${source.slice(0, startup)}globalThis.RUNTIME = { Game, AudioEngine, gameStorage, makeDefaultState, STARTERS, RESIDENTS, MAPS, ITEMS, DOM };})();`;
+  source = `${source.slice(0, startup)}globalThis.RUNTIME = { Game, AudioEngine, gameStorage, makeDefaultState, STARTERS, RESIDENTS, BUILDINGS, MAPS, ITEMS, DOM };})();`;
   const context = vm.createContext({
     ...bindings, console, Date, Math: math, TextEncoder, TextDecoder, URL, structuredClone, performance, btoa, atob,
     Element: ElementStub, HTMLElement: ElementStub, document, localStorage: storage,

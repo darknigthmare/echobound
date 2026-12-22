@@ -16,6 +16,15 @@ Le complément inspiré de la comparaison avec [Digimon World Online — Cuemang
 
 Ces ajouts sont jouables localement contre l’IA. Les services réseau, échanges entre joueurs et donjons coopératifs ne sont pas inclus dans ce lot.
 
+## Ciel, eau et ville vivante
+
+- **Rendu WebGL2** : relief éclairé, ombres du soleil et des nuages, eau avec réfraction, caustiques, écume, ondes et reflets des créatures ; ciel volumétrique en combat et à l’écran titre. Sans WebGL2, après une perte de contexte ou avec l’option « Classique 2D », le jeu revient au rendu d’origine.
+- **Douze temps, six territoires** : pluie, orage, brume, neige de cendre, poussière, spores, braises, aurores… Le ciel découle de l’horloge de partie, sans donnée de sauvegarde. Un temps favorable ajoute 6 % aux techniques du partenaire si elles appartiennent à la famille indiquée. Le Journal affiche les prévisions ; le Cœur permet de veiller trois heures.
+- **Habitants** : fiche de condition, service et changement visible ; accueil à chaque arrivée ; réunion sur la place entre 18 h et 23 h et conversations selon l’heure, les présents et le temps.
+- **Réglages** : qualité d’image et volumes séparés pour la musique, les effets et la météo, propres à l’appareil.
+
+La [note de livraison](docs/CIEL_EAU_CITE.md) précise les règles et les vérifications.
+
 ## Exploration longue
 
 Les quatre régions forment désormais de véritables expéditions de cinq secteurs chacune, soit vingt cartes distinctes autour de Nox Arca. Les passages entre secteurs, détours narratifs, patrouilles, sanctuaires, gardiens et raccourcis persistants donnent à chaque territoire une progression propre. La cité reste le centre vivant de la campagne et s’enrichit grâce aux recrues ramenées des régions.
@@ -37,6 +46,12 @@ La version web est une PWA statique, sans dépendance d’exécution ni service 
 - `src/arena-cups.js` définit les neuf adversaires des coupes, leurs accès, dotations et records ;
 - `src/save-system.js` gère validation, migrations et sauvegardes de secours ;
 - `src/audio-director.js` produit les ambiances procédurales originales ;
+- `src/weather-system.js` calcule soleil, météo, prévisions et bonus depuis l’horloge de partie ;
+- `src/terrain-field.js` convertit chaque carte en relief, eau et lave, sans toucher aux collisions ;
+- `src/render-engine.js` et `src/render-shaders.js` forment le rendu WebGL2 ;
+- `src/weather-audio.js` synthétise pluie, vent, eau et tonnerre ;
+- `src/city-life.js` contient les fiches, accueils et conversations des habitants ;
+- `src/presentation-settings.js` conserve les réglages d’image et de volume de l’appareil ;
 - `src/platform.js`, `manifest.webmanifest` et `sw.js` assurent installation, mise à jour et fonctionnement hors ligne.
 
 `ECHObound_standalone.html` reste le standalone professionnel canonique vérifié dans le dépôt. La modularisation PWA est une couche distincte : sa validation refuse toute altération du fichier canonique, tandis que le build public l’exclut de `dist/` et du cache hors ligne.
