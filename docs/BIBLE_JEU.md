@@ -73,6 +73,19 @@ L’import JSON ou Base64 est validé avant remplacement. Si le stockage échoue
 5. Interrompre un recrutement et un combat pour vérifier les transactions.
 6. Examiner au tactile la lisibilité des besoins, techniques et objectifs.
 
+### État au 22 décembre 2026
+
+| Priorité | État | Preuve |
+| --- | --- | --- |
+| 1. Douze recrues | Fait | `src/city-life.js`, bestiaire et menus testés |
+| 2. Vingt secteurs et retours | Fait | `tests/level-design.test.mjs`, `tests/world-layouts.test.mjs` |
+| 3. Quatre voies d'évolution | Règles et explications testées ; pas encore jouées à la main | `tests/progression-rules.test.mjs` |
+| 4. Combat final, conclusions, Nouveau Cycle+ | Parcours automatisé boss → fin → cycle ; variantes de conclusion à relire en jeu | `tests/campaign-flow.test.mjs` |
+| 5. Interruption d'un recrutement et d'un combat | Fait | `tests/companion.test.mjs` |
+| 6. Lisibilité tactile | Vérifiée en émulation portrait et paysage ; appareil réel à faire | — |
+
+La vie quotidienne, le combat autonome et les défis facultatifs sont décrits dans [Vivre avec son partenaire](VIE_DU_PARTENAIRE.md).
+
 Les contrôles logiques annoncés dans le dépôt ne remplacent pas le parcours humain complet. Cette bible préserve la campagne et ne modifie pas le standalone canonique.
 
 ## Sources

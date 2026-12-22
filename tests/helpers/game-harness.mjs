@@ -84,7 +84,7 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
   for (const name of [
     'normalizeCareState', 'reconcileCareState', 'advancePartnerCare',
     'normalizeArenaCupState', 'abandonArenaCup', 'startArenaCup',
-    'recordArenaCupWin', 'applyArenaCupOpponent',
+    'recordArenaCupWin', 'applyArenaCupOpponent', 'normalizeCompanion',
   ]) {
     const factory = bindings[name];
     assert.equal(typeof factory, 'function', `Missing state factory ${name}`);

@@ -16,6 +16,14 @@ Le complément inspiré de la comparaison avec [Digimon World Online — Cuemang
 
 Ces ajouts sont jouables localement contre l’IA. Les services réseau, échanges entre joueurs et donjons coopératifs ne sont pas inclus dans ce lot.
 
+## Vivre et combattre avec son partenaire
+
+- **Autonomie** : mode INSTINCT avec trois consignes, soutien au moment de l'impact, quinze techniques apprises en observant les Échos.
+- **Quotidien** : bulles d'humeur, plats préférés, féliciter ou recadrer, trop-plein, dissonance, bivouac.
+- **Monde** : cueillette du jour, pêche, huit Errants liés aux heures, Faille profonde facultative, Codex illustré avec complétion.
+
+Règles et commandes : [Vivre avec son partenaire](docs/VIE_DU_PARTENAIRE.md).
+
 ## Ciel, eau et ville vivante
 
 - **Rendu WebGL2** : relief éclairé, ombres du soleil et des nuages, eau avec réfraction, caustiques, écume, ondes et reflets des créatures ; ciel volumétrique en combat et à l’écran titre. Sans WebGL2, après une perte de contexte ou avec l’option « Classique 2D », le jeu revient au rendu d’origine.

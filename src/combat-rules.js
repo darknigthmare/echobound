@@ -325,10 +325,10 @@ function applyTechniqueEffect(profile, actor, target, battle, damage) {
  * Damage calculation remains in the game; profile.damageMultiplier and related
  * fields provide the inputs for it.
  */
-export function resolveTechnique({ formId, actor, target, battle = null, damage }) {
+export function resolveTechnique({ formId, actor, target, battle = null, damage, learned = null }) {
   if (!actor || typeof actor !== 'object') throw new TypeError('Un combattant allié est requis.');
   if (!target || typeof target !== 'object') throw new TypeError('Une cible est requise.');
-  const profile = getTechniqueProfile(formId);
+  const profile = learned || getTechniqueProfile(formId);
   let resolvedDamage = finiteNonNegative(damage, 'damage');
 
   if (

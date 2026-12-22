@@ -1,4 +1,15 @@
 import {
+  CHARGE, FOODS, MOMENTS, advanceLife, eat, favouriteFood, getMood, isCompanionState, isLate, normalizeCompanion, relieve, talk,
+} from './companion-life.js';
+import { FISH, FISHING_SPOTS, catchFish, getForageSpots, getOpenGround } from './foraging.js';
+import {
+  EQUIPPED_SLOTS, OBSERVATIONS_TO_LEARN, STANCES, TECHNIQUES, TECHNIQUE_IDS, chooseInstinct, isEnemyFocusing, nextStance, observeTechnique, toggleTechnique,
+} from './techniques.js';
+import { describeRift, getRiftBank, getRiftTrophy } from './deep-rift.js';
+import { createTrial, pressTrial, updateTrial } from './timing-trial.js';
+import { drawForage, drawMood, drawShore } from './companion-art.js';
+import { WANDERERS, formatHours, getWanderers } from './wanderers.js';
+import {
   consumeGuard,
   getTechniqueProfile,
   resolveFinalBossDamage,
@@ -277,6 +288,14 @@ import {
     levelText: document.getElementById('level-text'),
     bondText: document.getElementById('bond-text'),
     needText: document.getElementById('need-text'),
+    trial: document.getElementById('trial'),
+    trialTitle: document.getElementById('trial-title'),
+    trialText: document.getElementById('trial-text'),
+    trialTrack: document.getElementById('trial-track'),
+    trialPips: document.getElementById('trial-pips'),
+    trialPress: document.getElementById('trial-press'),
+    trialSkip: document.getElementById('trial-skip'),
+    battleTactics: document.getElementById('battle-tactics'),
     mapName: document.getElementById('map-name'),
     clockText: document.getElementById('clock-text'),
     cityText: document.getElementById('city-text'),
@@ -399,6 +418,12 @@ import {
     scrap: { name: 'Alliage mémoriel', icon: '⬡', description: 'Métal chargé de souvenirs, utile à la forge et à certaines recrues.', price: 22, usable: false },
     incense: { name: 'Encens du Voile', icon: '≈', description: 'Apaise le partenaire : +12 lien, +15 moral.', price: 70, usable: true },
     coreSeed: { name: 'Graine de Cœur', icon: '✺', description: 'Catalyseur rare utilisé pour les plus hautes améliorations de la cité.', price: 0, usable: false },
+    lumeroot: { name: 'Racine-lueur', icon: '⌇', description: 'Cueillie dans les Friches. −22 faim ; les formes à carapace en raffolent.', price: 0, usable: true },
+    verdapple: { name: 'Baie de Verdance', icon: '❦', description: 'Mûrit dans la Bio-Ruche. −22 faim ; plat préféré des formes ailées.', price: 0, usable: true },
+    paleshroom: { name: 'Morille pâle', icon: '♠', description: 'Pousse dans la brume. −22 faim ; plat préféré des formes mystiques.', price: 0, usable: true },
+    emberfig: { name: 'Figue de braise', icon: '♨', description: 'Tiédit près des fourneaux. −18 faim et −14 fatigue.', price: 0, usable: true },
+    glintfish: { name: 'Poisson-verre', icon: '≺', description: 'Pris à la ligne. −30 faim ; plat préféré des formes prédatrices.', price: 0, usable: true },
+    bivouac: { name: 'Tente d’écho', icon: '△', description: 'Une nuit hors de la cité : +60 % PV et PE, −45 fatigue. Une fois par jour.', price: 65, usable: true },
   };
 
   // The Core stocks essential expedition provisions only; recruited services keep
@@ -678,7 +703,7 @@ import {
     ]);
     const choiceIds = new Map();
     const sanctuaryIds = new Set();
-    const patrolIds = new Set();
+    const patrolIds = new Set(WANDERERS.map(({ id }) => id));
 
     for (const layout of Object.values(WORLD_LAYOUTS)) {
       for (const connection of layout.connections) {
@@ -717,7 +742,7 @@ import {
     'lastSleepDay', 'dailyClinicDay', 'expeditionReadyAt', 'expeditionActive',
     'forgeLevel', 'trainingLevel', 'arenaWins', 'arenaEliteRewardClaimed', 'journalSeen', 'finalBossDefeated',
     'newCycleBonus', 'cycleCount', 'cycleModifier', 'cycleAnomalies', 'cycleEchoes',
-    'cityProjects', 'achievements', 'contract', 'partnerCare', 'arenaCups',
+    'cityProjects', 'achievements', 'contract', 'partnerCare', 'arenaCups', 'companion',
   ]);
 
   const REGION_UNLOCKS = [
@@ -782,6 +807,10 @@ import {
     { id: 'veteran', name: 'CHASSEUR D’ÉCHOS', text: 'Remporter 25 combats.', test: (g) => g.getTotalWins() >= 25 },
     { id: 'city_complete', name: 'NOX ARCA COMPLÈTE', text: 'Recruter les douze habitants.', test: (g) => g.state.recruited.length >= Object.keys(RESIDENTS).length },
     { id: 'echo_archivist', name: 'ARCHIVISTE DES ÉCHOS', text: 'Retrouver les vingt échos enfouis des quatre régions.', test: (g) => countSecrets(g.state.flags) >= SECRET_COUNT },
+    { id: 'repertoire', name: 'MÉMOIRE DES GESTES', text: 'Apprendre dix techniques auprès des Échos.', test: (g) => g.state.companion.techniques.known.length >= 10 },
+    { id: 'wanderers', name: 'VEILLEUR DES HEURES', text: 'Vaincre les huit Errants.', test: (g) => WANDERERS.every(({ id }) => g.state.wins[id] > 0) },
+    { id: 'angler', name: 'LIGNE CLAIRE', text: 'Pêcher les dix espèces de Nox Arca et des régions.', test: (g) => Object.keys(g.state.companion.forage.fish).length >= FISH.length },
+    { id: 'deep_rift', name: 'SOUS LE DERNIER PALIER', text: 'Franchir le dixième palier de la Faille profonde.', test: (g) => g.state.companion.rift.best >= 10 },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -821,8 +850,9 @@ import {
       },
       partnerCare: normalizeCareState(),
       arenaCups: normalizeArenaCupState(),
+      companion: normalizeCompanion(),
       credits: 90,
-      inventory: { ration: 3, medgel: 2, ether: 1, stimulant: 0, spore: 0, scrap: 0, incense: 0, coreSeed: 0 },
+      inventory: { ration: 3, medgel: 2, ether: 1, stimulant: 0, spore: 0, scrap: 0, incense: 0, coreSeed: 0, lumeroot: 0, verdapple: 0, paleshroom: 0, emberfig: 0, glintfish: 0, bivouac: 0 },
       recruited: [],
       flags: {
         introDone: false,
@@ -933,12 +963,13 @@ import {
     pollGamepad() {
       const pads = navigator.getGamepads?.() || [];
       const pad = Array.from(pads).find(Boolean);
-      if (!pad) return { x: 0, y: 0, action: false, cancel: false, menu: false, navX: 0, navY: 0 };
+      if (!pad) return { x: 0, y: 0, action: false, cancel: false, menu: false, care: false, navX: 0, navY: 0 };
       const x = Math.abs(pad.axes[0]) > 0.18 ? pad.axes[0] : 0;
       const y = Math.abs(pad.axes[1]) > 0.18 ? pad.axes[1] : 0;
       const actionDown = Boolean(pad.buttons[0]?.pressed);
       const cancelDown = Boolean(pad.buttons[1]?.pressed);
       const menuDown = Boolean(pad.buttons[9]?.pressed || pad.buttons[3]?.pressed);
+      const careDown = Boolean(pad.buttons[2]?.pressed);
       const leftDown = Boolean(pad.buttons[14]?.pressed || x < -.58);
       const rightDown = Boolean(pad.buttons[15]?.pressed || x > .58);
       const upDown = Boolean(pad.buttons[12]?.pressed || y < -.58);
@@ -946,16 +977,18 @@ import {
       const action = actionDown && !this.gamepadPressed.has('action');
       const cancel = cancelDown && !this.gamepadPressed.has('cancel');
       const menu = menuDown && !this.gamepadPressed.has('menu');
+      const care = careDown && !this.gamepadPressed.has('care');
       const navX = leftDown && !this.gamepadPressed.has('left') ? -1 : rightDown && !this.gamepadPressed.has('right') ? 1 : 0;
       const navY = upDown && !this.gamepadPressed.has('up') ? -1 : downDown && !this.gamepadPressed.has('down') ? 1 : 0;
       if (actionDown) this.gamepadPressed.add('action'); else this.gamepadPressed.delete('action');
       if (cancelDown) this.gamepadPressed.add('cancel'); else this.gamepadPressed.delete('cancel');
       if (menuDown) this.gamepadPressed.add('menu'); else this.gamepadPressed.delete('menu');
+      if (careDown) this.gamepadPressed.add('care'); else this.gamepadPressed.delete('care');
       if (leftDown) this.gamepadPressed.add('left'); else this.gamepadPressed.delete('left');
       if (rightDown) this.gamepadPressed.add('right'); else this.gamepadPressed.delete('right');
       if (upDown) this.gamepadPressed.add('up'); else this.gamepadPressed.delete('up');
       if (downDown) this.gamepadPressed.add('down'); else this.gamepadPressed.delete('down');
-      return { x, y, action, cancel, menu, navX, navY };
+      return { x, y, action, cancel, menu, care, navX, navY };
     }
 
     endFrame() {
@@ -1233,7 +1266,22 @@ import {
         const choice = this.dialogueOptions?.choices?.[Number(button.dataset.dialogueChoice)];
         if (choice) this.selectDialogueChoice(choice);
       });
-      DOM.canvas.addEventListener('pointerdown', () => DOM.canvas.focus());
+      DOM.canvas.addEventListener('pointerdown', () => { DOM.canvas.focus(); if (this.mode === 'battle') this.cheer(); });
+      DOM.trialPress.addEventListener('pointerdown', (event) => { event.preventDefault(); this.pressTrialNow(); });
+      // Un lecteur d'écran déclenche un clic sans pointeur ; clavier et doigt sont déjà traités à l'appui.
+      DOM.trialPress.addEventListener('click', (event) => { if (event.detail === 0) this.pressTrialNow(); });
+      DOM.trialSkip.addEventListener('click', () => this.finishTrial(null));
+      DOM.trial.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') { event.preventDefault(); this.finishTrial(null); return; }
+        if (event.target === DOM.trialSkip || ![' ', 'enter', 'e'].includes(event.key.toLowerCase())) return;
+        event.preventDefault(); if (!event.repeat) this.pressTrialNow();
+      });
+      DOM.trial.addEventListener('keyup', (event) => { if (event.key === ' ' && event.target !== DOM.trialSkip) event.preventDefault(); });
+      DOM.battleTactics.addEventListener('pointerdown', (event) => { if (event.target.closest('[data-tactic="cheer"]')) { event.preventDefault(); this.cheer(); } });
+      DOM.battleTactics.addEventListener('click', (event) => {
+        const tactic = event.target.closest('[data-tactic]')?.dataset.tactic;
+        if (tactic === 'cheer' && event.detail === 0) this.cheer(); else if (tactic && tactic !== 'cheer') this.setTactic(tactic);
+      });
       DOM.touchAction.addEventListener('pointerdown', (event) => {
         event.preventDefault();
         this.handleAction();
@@ -1460,6 +1508,7 @@ import {
         && typeof candidate.arenaEliteRewardClaimed === 'boolean'
         && JSON.stringify(candidate.partnerCare) === JSON.stringify(normalizeCareState(candidate.partnerCare))
         && isArenaCupState(candidate.arenaCups)
+        && isCompanionState(candidate.companion)
         && typeof candidate.finalBossDefeated === 'boolean'
         && Object.values(candidate.settings).every((value) => typeof value === 'boolean')
         && numericRecord(candidate.inventory)
@@ -1610,6 +1659,7 @@ import {
         },
         partnerCare: reconcileCareState(sourcePartner, normalizeCareState(parsed.partnerCare)),
         arenaCups: normalizeArenaCupState(parsed.arenaCups),
+        companion: normalizeCompanion(parsed.companion),
         credits: boundedInteger(parsed.credits, base.credits, { min: 0, max: SAVE_VALUE_LIMITS.counter }),
         inventory,
         recruited,
@@ -1967,6 +2017,7 @@ import {
         this.checkAchievements();
       }
 
+      if (this.trial) { this.updateTrialUi(dt, gamepad); return; }
       if (!DOM.menu.classList.contains('hidden') || !DOM.service.classList.contains('hidden')) {
         const root = !DOM.menu.classList.contains('hidden') ? DOM.menu : DOM.service;
         this.updateGamepadUi(gamepad, root);
@@ -1981,6 +2032,7 @@ import {
         this.toggleMenu();
         return;
       }
+      if (this.input.consume('c') || gamepad.care) { this.openPartnerCare(); return; }
       if (this.input.consume('e', ' ', 'enter') || gamepad.action) this.handleAction();
       this.updateWorld(dt, gamepad);
       this.updateHud();
@@ -2189,6 +2241,9 @@ import {
       if (!this.state) return [];
       const list = [];
       const map = MAPS[this.state.map];
+      for (const spot of this.getForage()) list.push({ type: 'forage', id: spot.id, x: spot.x, y: spot.y, range: 32, label: `Cueillir · ${ITEMS[spot.item].name}`, data: spot });
+      const shore = FISHING_SPOTS[map.id];
+      if (shore) list.push({ type: 'fishing', id: 'fishing', x: shore.x, y: shore.y, range: 30, label: 'Pêcher · 20 minutes', data: shore });
       if (map.id === 'city') {
         list.push({ type: 'core', id: 'core', x: 480, y: 275, range: 72, label: 'Consulter le Cœur de Nox Arca' });
         for (const residentId of this.state.recruited) {
@@ -2279,7 +2334,7 @@ import {
           if (resident.map !== map.id || this.state.recruited.includes(resident.id)) continue;
           list.push({ type: 'resident', id: resident.id, x: resident.x, y: resident.y, range: 62, label: `Parler à ${resident.name}`, data: resident });
         }
-        for (const patrol of map.patrols || []) {
+        for (const patrol of this.getPatrols(map)) {
           if (!this.isPatrolActive(patrol.id)) continue;
           const position = this.getPatrolPosition(patrol);
           list.push({ type: 'enemy', id: patrol.id, x: position.x, y: position.y, range: 52, label: `Affronter ${patrol.name}`, data: patrol });
@@ -2323,7 +2378,7 @@ import {
         this.advanceDialogue();
         return;
       }
-      if (!DOM.menu.classList.contains('hidden') || !DOM.service.classList.contains('hidden')) return;
+      if (this.trial || !DOM.menu.classList.contains('hidden') || !DOM.service.classList.contains('hidden')) return;
       const entity = this.nearestInteractable;
       if (!entity) return;
       this.audio.play('ui');
@@ -2370,7 +2425,114 @@ import {
         this.collectSecret(this.state.map);
       } else if (entity.type === 'boss') {
         this.startFinalBattle();
+      } else if (entity.type === 'forage') {
+        this.collectForage(entity.data);
+      } else if (entity.type === 'fishing') {
+        this.goFishing();
       }
+    }
+
+    getPatrols(map) {
+      return [...(map.patrols || []), ...getWanderers(map.id, this.state.timeMinutes)];
+    }
+
+    /** Points d'intérêt à laisser dégagés, pour le décor comme pour la cueillette. */
+    getClearPoints(map) {
+      const mechanic = SECTOR_MECHANICS[map.id];
+      return [
+        ...(map.openings || []).map((point) => ({ ...point, range: 58 })),
+        ...(map.id === 'city' ? this.getCityPortals().map(({ x, y }) => ({ x, y, range: 52 })) : []),
+        ...[map.sanctuary, map.guardian, map.shard, map.boss, SECTOR_SECRETS[map.id], FISHING_SPOTS[map.id]].filter(Boolean),
+        ...(map.events || []).map(({ trigger }) => trigger),
+        ...(mechanic?.points || mechanic?.pads || []),
+      ];
+    }
+
+    getForage() {
+      const { day } = formatTime(this.state.timeMinutes); const map = MAPS[this.state.map]; const key = `${map.id}|${day}`;
+      if (this.forageKey !== key) {
+        this.forageKey = key;
+        const city = map.id === 'city';
+        const obstacles = [...(map.obstacles || []), ...(city ? [...Object.values(BUILDINGS), { x: 420, y: 215, w: 120, h: 130 }] : [])];
+        const residents = Object.values(RESIDENTS).filter((resident) => resident.map === map.id);
+        this.forageSpots = getForageSpots(map.id, getMapRegionId(map.id), day, getOpenGround(map, obstacles), [...this.getClearPoints(map), ...residents, ...(city ? [{ x: 580, y: 348 }] : [])]);
+      }
+      const { forage } = this.state.companion;
+      return forage.day === day ? this.forageSpots.filter(({ id }) => !forage.taken.includes(id)) : this.forageSpots;
+    }
+
+    collectForage(spot) {
+      const { forage } = this.state.companion; const { day } = formatTime(this.state.timeMinutes);
+      if (forage.day !== day) { forage.day = day; forage.taken.length = 0; }
+      if (forage.taken.includes(spot.id)) return;
+      forage.taken.push(spot.id);
+      this.state.inventory[spot.item] = Number(this.state.inventory[spot.item] || 0) + 1;
+      const favourite = favouriteFood(FORMS[this.state.partner.formId]?.style) === spot.item;
+      this.audio.play('lantern'); this.spawnParticles(spot.x, spot.y, '#b9ffb0', 14, 60);
+      this.toast(`${ITEMS[spot.item].name} ramassée${favourite ? ` · ${this.state.partner.name} la réclame déjà !` : '.'}`, 2400);
+      this.saveGame(false);
+    }
+
+    goFishing() {
+      const { forage } = this.state.companion;
+      this.openTrial('LIGNE CLAIRE', 'Ferre quand le reflet traverse la zone claire. Les espèces rares demandent un geste sûr, certaines la nuit.', forage.casts, (hits) => {
+        const region = getMapRegionId(this.state.map); const night = getSun(this.state.timeMinutes).daylight < .4;
+        this.advanceTime(20);
+        const caught = catchFish(region, hits ?? 1, forage.casts, night);
+        forage.casts += 1;
+        if (!caught) this.toast('La ligne revient vide. L’eau se referme sans rancune.', 2600);
+        else {
+          const first = !forage.fish[caught.id];
+          forage.fish[caught.id] = (forage.fish[caught.id] || 0) + 1;
+          this.state.inventory.glintfish += 1;
+          if (first) this.state.credits += 20 + caught.rarity * 20;
+          this.audio.play(first ? 'discovery' : 'lantern');
+          this.toast(first ? `Nouvelle espèce : ${caught.name} ! +${20 + caught.rarity * 20} crédits. ${caught.text}` : `${caught.name} · +1 Poisson-verre.`, first ? 4600 : 2400);
+        }
+        this.updateHud(); this.saveGame(false);
+      });
+    }
+
+    openTrial(title, text, seed, onDone) {
+      this.trial = createTrial({ seed });
+      this.trialDone = onDone; this.trialExit = .7;
+      DOM.trialTitle.textContent = title; DOM.trialText.textContent = text;
+      DOM.trial.classList.remove('hidden');
+      this.renderTrial();
+      requestAnimationFrame(() => DOM.trialPress.focus());
+    }
+
+    pressTrialNow() {
+      const result = this.trial && pressTrial(this.trial);
+      if (!result) return;
+      this.audio.play(result === 'hit' ? 'lantern' : 'cancel');
+      this.announce(result === 'hit' ? 'Réussi.' : 'Manqué.');
+      this.renderTrial();
+    }
+
+    updateTrialUi(dt, gamepad) {
+      if (gamepad.action) this.pressTrialNow();
+      if (gamepad.cancel) { this.finishTrial(null); return; }
+      updateTrial(this.trial, dt);
+      this.renderTrial();
+      if (this.trial.done && (this.trialExit -= dt) <= 0) this.finishTrial(this.trial.hits);
+    }
+
+    renderTrial() {
+      const { trial } = this;
+      DOM.trialTrack.style.setProperty('--cursor', trial.cursor); DOM.trialTrack.style.setProperty('--zone', trial.zone); DOM.trialTrack.style.setProperty('--width', trial.width);
+      DOM.trialTrack.dataset.last = trial.pause > 0 && trial.last ? trial.last : '';
+      DOM.trialPips.textContent = Array.from({ length: trial.rounds }, (_, index) => (index < trial.hits ? '◆' : index < trial.round ? '◇' : '·')).join(' ');
+    }
+
+    /** `hits` vaut null quand l'épreuve est passée sans rythme : l'activité donne alors son résultat de base. */
+    finishTrial(hits) {
+      if (!this.trial) return;
+      const done = this.trialDone;
+      this.trial = null; this.trialDone = null;
+      DOM.trial.classList.add('hidden');
+      done(hits);
+      if (DOM.service.classList.contains('hidden')) DOM.canvas.focus(); else DOM.serviceContent.querySelector('button:not(:disabled)')?.focus();
     }
 
     listenToCity() {
@@ -2405,6 +2567,8 @@ import {
       this.camera = null;
       this.arrival = { time: 0, title: map.name, subtitle: sectorLabel, line: map.ambience || '' };
       this.announce(`${map.name}. ${sectorLabel}`);
+      const rare = getWanderers(map.id, this.state.timeMinutes).find(({ id }) => this.isPatrolActive(id));
+      if (rare) this.toast(`Présence rare : ${rare.name}. ${rare.text}`, 4600);
       this.saveGame(false);
       if (map.region && !this.state.flags.expeditionTutorialSeen) {
         this.state.flags.expeditionTutorialSeen = true;
@@ -2984,8 +3148,11 @@ import {
       });
       Object.assign(p, care.partner);
       this.state.partnerCare = care.careState;
+      const { life } = this.state.companion;
+      if (advanceLife(p, life, minutes, options.resting === true)) this.toast(`${p.name} n’a pas pu se retenir. Un mot juste l’aidera à prévenir la prochaine fois.`, 4200);
       if (care.events.length) {
-        this.toast('Un besoin est resté urgent trop longtemps. Nourris ou repose ton partenaire pour apaiser cet épisode.', 5200);
+        life.dissonant = true;
+        this.toast('Un besoin est resté urgent trop longtemps : la dissonance gagne ton partenaire. Nourris-le, repose-le, puis soigne-le.', 5200);
       }
       const currentDay = formatTime(this.state.timeMinutes).day;
       if (currentDay > previousDay) {
@@ -3098,7 +3265,7 @@ import {
     }
 
     toggleMenu() {
-      if (!this.state || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
+      if (!this.state || this.trial || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
       const opening = DOM.menu.classList.contains('hidden');
       if (opening) {
         this.lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : DOM.canvas;
@@ -3115,7 +3282,7 @@ import {
     }
 
     openPartnerCare() {
-      if (!this.state || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
+      if (!this.state || this.trial || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
       this.lastFocusedElement = DOM.needText;
       this.serviceType = null;
       DOM.service.classList.add('hidden');
@@ -3142,11 +3309,11 @@ import {
       const form = FORMS[p.formId] || FORMS.mote_feral;
       const cityRank = this.getCityRank();
       const needs = describePartnerNeeds(p, this.state.partnerCare);
-      const activeNeeds = needs.filter((entry) => entry.severity !== 'stable');
+      const activeNeeds = needs.filter((entry) => entry.severity !== 'stable'); const mood = getMood(p, this.state.companion.life, this.state.timeMinutes);
       const need = activeNeeds.length
         ? activeNeeds.map((entry) => entry.id === 'hunger' ? 'Faim' : 'Fatigue').join(' + ') + ' · soins'
-        : (p.morale >= 82 ? 'Inspiré · soins' : 'Stable · soins');
-      const needSeverity = activeNeeds[0]?.severity || 'stable';
+        : mood?.id === 'ill' ? 'Dissonance · soins' : mood?.id === 'charge' ? 'Trop-plein · soins' : (p.morale >= 82 ? 'Inspiré · soins' : 'Stable · soins');
+      const needSeverity = activeNeeds[0]?.severity || (['ill', 'charge'].includes(mood?.id) ? 'warning' : 'stable');
       const mapName = MAPS[this.state.map]?.name || 'NOX ARCA';
       const weather = this.getWeather();
       const clock = `${formatTime(this.state.timeMinutes).label} · ${weather.icon} ${weather.name}`;
@@ -3263,7 +3430,9 @@ import {
             <p>Le jeu n’utilise pas une simple expérience : les entraînements, le lien, la discipline, la faim et la fatigue influencent aussi la forme obtenue.</p>
           </article>
         </div>
+        ${this.renderPartnerLife()}
         ${this.renderPartnerCare()}
+        ${this.renderRepertoire()}
         ${this.renderEvolutionGuide()}
       `;
     }
@@ -3291,11 +3460,47 @@ import {
         <p>Une demande urgente laisse 90 minutes de jeu pour réagir. Une seule erreur par besoin et par épisode. Voyages, combats et entraînements avancent le temps ; consulter les menus, mettre en pause, dormir et fermer le jeu n’écoulent pas ce délai.</p>
         <div class="menu-grid">${meters}</div>
         <div class="care-actions">
-          <button data-menu-action="use-item" data-item="ration" ${(this.state.inventory.ration || 0) <= 0 || p.hunger <= 0 ? 'disabled' : ''}>Nourrir · ${this.state.inventory.ration || 0} ration(s)<small>−35 faim · +4 moral</small></button>
+          <button data-menu-action="use-item" data-item="ration" ${(this.state.inventory.ration || 0) <= 0 || p.hunger < 8 ? 'disabled' : ''}>Nourrir · ${this.state.inventory.ration || 0} ration(s)<small>−35 faim · +4 moral</small></button>
           <button data-menu-action="use-item" data-item="stimulant" ${(this.state.inventory.stimulant || 0) <= 0 || p.fatigue <= 0 ? 'disabled' : ''}>Stimulant · ${this.state.inventory.stimulant || 0}<small>−35 fatigue · −2 moral</small></button>
           ${this.state.map === 'city' ? '<button data-menu-action="care-core">Repos au Cœur<small>Sommeil et provisions de la cité</small></button>' : '<p>Repose-toi dans un sanctuaire disponible ou retourne au Cœur de Nox Arca.</p>'}
         </div>
         <p>Erreurs de soin de cette vie : <strong>${p.careMistakes}</strong>. Elles influencent les affinités d’évolution sans bloquer définitivement une forme.</p>
+      </section>`;
+    }
+
+    focusMenuAction(action) {
+      requestAnimationFrame(() => DOM.menuContent.querySelector(`[data-menu-action="${action}"]:not(:disabled)`)?.focus());
+    }
+
+    renderPartnerLife() {
+      const p = this.state.partner; const { life } = this.state.companion; const mood = getMood(p, life, this.state.timeMinutes);
+      const favourite = favouriteFood(FORMS[p.formId]?.style); const proper = this.state.map === 'city' || Boolean(MAPS[this.state.map]?.sanctuary);
+      const foods = Object.keys(FOODS).filter((id) => id !== 'ration' && this.state.inventory[id] > 0)
+        .map((id) => `<button data-menu-action="use-item" data-item="${id}" ${p.hunger < 8 ? 'disabled' : ''}>${ITEMS[id].name} · ${this.state.inventory[id]}<small>−${FOODS[id].hunger} faim${id === favourite ? ' · PLAT PRÉFÉRÉ' : ''}</small></button>`).join('');
+      return `<section class="partner-guide" aria-labelledby="partner-life-heading">
+        <h3 id="partner-life-heading">VIVRE ENSEMBLE</h3>
+        <p><strong>${mood ? escapeHtml(mood.text) : 'Il marche à tes côtés, attentif et calme.'}</strong> Plat préféré de cette forme : ${favourite ? ITEMS[favourite].name : 'aucun'}.</p>
+        <div class="stat-row"><span>Trop-plein d’écho</span><b>${Math.round(life.charge)} / 100</b></div>
+        <div class="care-actions">
+          <button data-menu-action="praise">Féliciter<small>Juste après une victoire, un plat aimé, un effort</small></button>
+          <button data-menu-action="scold">Recadrer<small>Juste après un refus ou un accident</small></button>
+          <button data-menu-action="relieve" ${life.charge < 35 ? 'disabled' : ''}>Vider le trop-plein<small>${life.charge < 35 ? `Pas encore nécessaire · alerte à ${CHARGE.warning}` : proper ? 'Lieu accordé · +1 discipline' : 'Lieu non accordé · −2 discipline'}</small></button>
+          ${foods}
+        </div>
+      </section>`;
+    }
+
+    renderRepertoire() {
+      const { known, seen, equipped } = this.state.companion.techniques;
+      return `<section class="partner-guide" aria-labelledby="repertoire-heading">
+        <h3 id="repertoire-heading">RÉPERTOIRE · ${known.length}/${TECHNIQUE_IDS.length}</h3>
+        <p>Observe une famille d’Échos ${OBSERVATIONS_TO_LEARN} fois (technique subie ou victoire, deux fois pour un grand adversaire) et ton partenaire apprend son geste. ${EQUIPPED_SLOTS} techniques s’ajoutent à celle de la forme. La renaissance les conserve.</p>
+        <div class="technique-grid">${TECHNIQUE_IDS.map((id) => {
+          const entry = TECHNIQUES[id];
+          if (!known.includes(id)) return `<div class="technique-card locked"><strong>${seen[id] ? 'GESTE ENTREVU' : 'GESTE INCONNU'}</strong><small>Observations ${seen[id] || 0}/${OBSERVATIONS_TO_LEARN}</small></div>`;
+          const worn = equipped.includes(id);
+          return `<button class="technique-card ${worn ? 'worn' : ''}" data-menu-action="technique:${id}" aria-pressed="${worn}"><strong>${entry.technique}</strong><small>${entry.text} ${entry.cost} PE.</small><em>${worn ? 'ÉQUIPÉE' : 'ÉQUIPER'}</em></button>`;
+        }).join('')}</div>
       </section>`;
     }
 
@@ -3474,16 +3679,57 @@ import {
       </details>`;
     }
 
+    /** Une fiche par espèce : les patrouilles de même nom partagent leur carte. */
+    getSpecies() {
+      const species = new Map();
+      const add = (enemy, place) => {
+        const entry = species.get(enemy.name) || { ...enemy, place, wins: 0 };
+        entry.wins += Number(this.state.wins[enemy.id] || 0); entry.level = Math.min(entry.level, enemy.level);
+        species.set(enemy.name, entry);
+      };
+      for (const map of Object.values(MAPS)) for (const enemy of [...(map.patrols || []), ...(map.guardian ? [map.guardian] : [])]) add(enemy, map.name);
+      for (const enemy of WANDERERS) add(enemy, MAPS[enemy.sectorId].name);
+      return [...species.values()];
+    }
+
+    /** Tout ce que le jeu permet d'accomplir, compté depuis la partie réelle. */
+    getCompletion() {
+      const { state } = this; const { techniques, forage } = state.companion; const species = this.getSpecies();
+      const rows = [
+        ['Habitants', state.recruited.length, Object.keys(RESIDENTS).length],
+        ['Éclats', this.getShardCount(), REGION_IDS.length],
+        ['Secteurs', state.discoveredSectors.filter((id) => MAPS[id]?.region).length, Object.values(MAPS).filter(({ region }) => region).length],
+        ['Échos enfouis', countSecrets(state.flags), SECRET_COUNT],
+        ['Chroniques', CHRONICLE_IDS.filter((id) => state.chronicleProgress[id] === MAX_CHRONICLE_PROGRESS).length, CHRONICLE_IDS.length],
+        ['Projets', state.cityProjects.length, Object.keys(CITY_PROJECTS).length],
+        ['Coupes', Object.keys(ARENA_CUPS).filter((id) => state.arenaCups.completed[id]).length, Object.keys(ARENA_CUPS).length],
+        ['Formes', state.partner.evolutions.length, Object.keys(FORMS).length],
+        ['Espèces', species.filter(({ wins }) => wins > 0).length, species.length],
+        ['Techniques', techniques.known.length, TECHNIQUE_IDS.length],
+        ['Pêche', Object.keys(forage.fish).length, FISH.length],
+        ['Succès', state.achievements.length, ACHIEVEMENTS.length],
+      ];
+      return { rows, percent: Math.floor(100 * rows.reduce((sum, [, have, total]) => sum + have / total, 0) / rows.length) };
+    }
+
+    paintPortraits() {
+      DOM.menuContent.querySelectorAll('canvas[data-style]').forEach((canvas) => {
+        const target = canvas.getContext('2d'); const { style, color, stage } = canvas.dataset;
+        target.scale(canvas.width / 96, canvas.height / 80);
+        drawCreature(target, 48, 42, .78, style, color, 1, Number(stage), 1.2);
+        if (!canvas.closest('.locked')) return;
+        target.globalCompositeOperation = 'source-in'; target.fillStyle = '#26304a'; target.fillRect(0, 0, 96, 80);
+      });
+    }
+
     renderCodexMenu() {
-      const enemyMap = new Map();
-      for (const map of Object.values(MAPS)) {
-        for (const enemy of map.patrols || []) if (!enemyMap.has(enemy.id)) enemyMap.set(enemy.id, { ...enemy, mapName: map.name });
-      }
-      const enemyRows = [...enemyMap.values()].map((enemy) => {
-        const wins = Number(this.state.wins[enemy.id] || 0);
-        const known = wins > 0;
-        return `<div class="resident-item codex-entry ${known ? '' : 'locked'}"><div class="resident-icon">${known ? '◈' : '?'}</div><div class="resident-copy"><strong>${known ? enemy.name : 'ÉCHO NON IDENTIFIÉ'}</strong><small>${known ? `${enemy.mapName} · Niveau initial ${enemy.level} · Victoires ${wins}` : 'Vaincre cette créature pour restaurer sa fiche.'}</small></div><span class="badge ${known ? 'ok' : 'locked'}">${known ? 'ANALYSÉ' : 'INCONNU'}</span></div>`;
+      const species = this.getSpecies(); const { rows, percent } = this.getCompletion(); const { fish } = this.state.companion.forage;
+      const cards = species.map((enemy) => {
+        const known = enemy.wins > 0; const rank = enemy.wins >= 10 ? 'or' : enemy.wins >= 4 ? 'argent' : 'bronze';
+        const where = enemy.wanderer ? `Errant · ${formatHours(enemy)} · ${enemy.place}` : enemy.defeatFlag ? `Gardien · ${enemy.place}` : enemy.place;
+        return `<article class="echo-card ${known ? `rank-${rank}` : 'locked'}"><canvas width="192" height="160" data-style="${enemy.style}" data-color="${enemy.color}" data-stage="${enemy.defeatFlag ? 3 : enemy.level > 5 ? 2 : 1}" aria-hidden="true"></canvas><strong>${known ? enemy.name : 'ÉCHO NON IDENTIFIÉ'}</strong><small>${known || enemy.wanderer ? where : 'À rencontrer et à vaincre.'}${known ? ` · Niv. ${enemy.level}` : ''}</small><em>${known ? `${enemy.wins} victoire(s) · ${rank}` : enemy.wanderer ? 'PRÉSENCE RARE' : '—'}</em></article>`;
       }).join('');
+      const fishRows = FISH.map((entry) => `<article class="data-card codex-entry ${fish[entry.id] ? '' : 'locked'}"><h3>${fish[entry.id] ? entry.name : 'EAU TROUBLE'}</h3><p>${fish[entry.id] ? `${entry.text} Prises : ${fish[entry.id]}.` : `${entry.region === 'city' ? 'Nox Arca' : WORLD_LAYOUTS[entry.region].name}${entry.night ? ' · la nuit' : ''} · ${['geste simple', 'deux ferrages justes', 'trois ferrages justes'][entry.rarity]}`}</p></article>`).join('');
       const formRows = Object.entries(FORMS).map(([id, form]) => {
         const known = this.state.partner.evolutions.includes(id);
         return `<article class="data-card codex-entry ${known ? '' : 'locked'}"><h3>${known ? form.name : 'FORME NON DÉCOUVERTE'}</h3><p>${known ? `Stade ${form.stage} · Technique : ${form.technique}` : 'Cette trajectoire doit être atteinte par l’évolution ou conservée après une renaissance.'}</p></article>`;
@@ -3492,13 +3738,17 @@ import {
         const unlocked = this.state.achievements.includes(achievement.id);
         return `<article class="data-card codex-entry ${unlocked ? '' : 'locked'}"><h3>${unlocked ? '✓' : '○'} ${achievement.name}</h3><p>${achievement.text}${unlocked ? ' · Récompense obtenue.' : ''}</p></article>`;
       }).join('');
-      const knownEnemies = [...enemyMap.values()].filter((enemy) => Number(this.state.wins[enemy.id] || 0) > 0).length;
       DOM.menuContent.innerHTML = `
-        <div class="codex-progress"><span class="badge ok">FORMES ${this.state.partner.evolutions.length}/${Object.keys(FORMS).length}</span><span class="badge ok">ENNEMIS ${knownEnemies}/${enemyMap.size}</span><span class="badge ok">SUCCÈS ${this.state.achievements.length}/${ACHIEVEMENTS.length}</span></div>
-        <h3 style="color:var(--cyan)">BESTIAIRE DES ÉCHOS</h3>${enemyRows}
+        <section class="completion" aria-labelledby="completion-heading">
+          <h3 id="completion-heading">MÉMOIRE RESTAURÉE · ${percent} %</h3>
+          <div class="completion-grid">${rows.map(([label, have, total]) => `<div><span>${label}</span><b>${have}/${total}</b><meter min="0" max="${total}" value="${have}" aria-label="${label}"></meter></div>`).join('')}</div>
+        </section>
+        <h3 style="color:var(--cyan)">BESTIAIRE DES ÉCHOS</h3><div class="echo-cards">${cards}</div>
+        <h3 style="color:var(--cyan);margin-top:18px">CARNET DE PÊCHE</h3><div class="menu-grid">${fishRows}</div>
         <h3 style="color:var(--cyan);margin-top:18px">TRAJECTOIRES D’ÉVOLUTION</h3><div class="menu-grid">${formRows}</div>
         <h3 style="color:var(--cyan);margin-top:18px">SUCCÈS</h3><div class="menu-grid">${achievementRows}</div>
       `;
+      this.paintPortraits();
     }
 
     renderSystemMenu() {
@@ -3561,6 +3811,12 @@ import {
             || DOM.menuContent.querySelector('button:not(:disabled)')
             || DOM.menuTabs.querySelector('.active'))?.focus();
         });
+      } else if (action === 'praise' || action === 'scold') {
+        this.speakToPartner(action); this.renderMenu(); this.focusMenuAction(action);
+      } else if (action === 'relieve') {
+        this.relievePartner(); this.renderMenu(); this.focusMenuAction('praise');
+      } else if (action.startsWith('technique:')) {
+        toggleTechnique(this.state.companion.techniques, action.slice(10)); this.renderMenu(); this.saveGame(false); this.focusMenuAction(action);
       } else if (action === 'care-core') {
         if (this.mode !== 'world' || this.state.map !== 'city') return;
         this.openService('core');
@@ -3626,12 +3882,17 @@ import {
         this.toast('Objet indisponible.');
         return false;
       }
-      const p = this.state.partner;
-      if (id === 'ration') {
-        p.hunger = clamp(p.hunger - 35, 0, 100);
-        p.morale = clamp(p.morale + 4, 0, 100);
+      const p = this.state.partner; const { life } = this.state.companion;
+      let note = `${item.name} utilisé.`;
+      if (hasOwn(FOODS, id)) {
+        const meal = eat(p, life, id, FORMS[p.formId]?.style);
+        if (!meal) { this.toast(`${p.name} n’a pas faim et détourne la tête.`); return false; }
+        note = meal.favourite ? `${p.name} se régale : son plat préféré !` : `${p.name} a mangé.`;
+      } else if (id === 'bivouac') {
+        if (!this.pitchTent()) return false;
+        note = 'Le duo a dormi sous la tente d’écho.';
       } else if (id === 'medgel') {
-        if (p.hp >= p.maxHp) { this.toast('Les PV sont déjà au maximum.'); return false; }
+        if (life.dissonant) { life.dissonant = false; note = 'Le gel apaise la dissonance.'; } else if (p.hp >= p.maxHp) { this.toast('Les PV sont déjà au maximum.'); return false; }
         p.hp = clamp(p.hp + 55, 0, p.maxHp);
         this.audio.play('heal');
       } else if (id === 'ether') {
@@ -3648,10 +3909,44 @@ import {
       }
       this.state.inventory[id] -= 1;
       this.reconcilePartnerCare();
-      if (!inBattle) this.toast(`${item.name} utilisé.`);
+      if (!inBattle) this.toast(note);
       this.updateHud();
       this.saveGame(false);
       return true;
+    }
+
+    pitchTent() {
+      const p = this.state.partner;
+      if (this.mode !== 'world' || this.state.map === 'city') { this.toast('La tente se dresse hors de la cité ; à Nox Arca, le Cœur offre mieux.'); return false; }
+      if (this.state.lastSleepDay === formatTime(this.state.timeMinutes).day) { this.toast('Le duo a déjà dormi aujourd’hui.'); return false; }
+      this.advanceTime(360, false, { resting: true });
+      this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
+      this.state.companion.life.charge = 0;
+      p.hp = clamp(p.hp + p.maxHp * .6, 1, p.maxHp); p.mp = clamp(p.mp + p.maxMp * .6, 0, p.maxMp);
+      p.fatigue = clamp(p.fatigue - 45, 0, 100); p.hunger = clamp(p.hunger + 10, 0, 100); p.bond = clamp(p.bond + 1, 0, 100);
+      this.fade = 1; this.audio.play('heal');
+      return true;
+    }
+
+    speakToPartner(tone) {
+      const p = this.state.partner;
+      const { kind } = talk(p, this.state.companion.life, tone, this.state.timeMinutes);
+      const praise = tone === 'praise';
+      this.toast({
+        quiet: `${p.name} a déjà entendu tes mots. Laisse passer un peu de temps.`,
+        right: praise ? `${p.name} rayonne. +3 lien, +5 moral.` : `${p.name} comprend. +5 discipline, −2 moral.`,
+        wrong: praise ? `${p.name} croit avoir bien agi. −3 discipline.` : `${p.name} ne comprend pas ce reproche. −2 lien, −6 moral.`,
+        idle: praise ? `${p.name} apprécie l’attention.` : `${p.name} baisse la tête sans comprendre. −2 lien, −6 moral.`,
+      }[kind], 2800);
+      this.updateHud(); this.saveGame(false);
+    }
+
+    relievePartner() {
+      const proper = this.state.map === 'city' || Boolean(MAPS[this.state.map]?.sanctuary);
+      if (!relieve(this.state.partner, this.state.companion.life, proper)) return;
+      this.audio.play('heal');
+      this.toast(proper ? 'Le trop-plein se dissout dans la résonance du lieu. +1 discipline.' : 'Soulagé, mais loin d’un lieu accordé. −2 discipline.', 2800);
+      this.updateHud(); this.saveGame(false);
     }
 
     openService(type, owner = '') {
@@ -3773,10 +4068,11 @@ import {
       } else if (type === 'training') {
         const cost = 28 + this.state.trainingLevel * 4;
         const disabled = p.fatigue >= 88 || this.state.credits < cost;
-        html += this.serviceButton('train:power', 'Frappe du Glas', '+2 Puissance. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
-        html += this.serviceButton('train:guard', 'Mur de Résonance', '+2 Défense et +5 PV max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
-        html += this.serviceButton('train:spirit', 'Méditation Funèbre', '+2 Esprit et +4 PE max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
-        html += this.serviceButton('train:speed', 'Course entre les Cloches', '+2 Vitesse. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += '<p class="service-note">Chaque séance se joue au rythme des cloches : trois frappes justes ajoutent un point. Sans rythme, le gain habituel reste garanti.</p>';
+        html += this.serviceButton('drill:power', 'Frappe du Glas', '+2 Puissance. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += this.serviceButton('drill:guard', 'Mur de Résonance', '+2 Défense et +5 PV max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += this.serviceButton('drill:spirit', 'Méditation Funèbre', '+2 Esprit et +4 PE max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += this.serviceButton('drill:speed', 'Course entre les Cloches', '+2 Vitesse. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
       } else if (type === 'scout') {
         const missing = Object.values(RESIDENTS).filter((resident) => !this.state.recruited.includes(resident.id));
         if (!missing.length) html += this.serviceButton('noop', 'Tous retrouvés', 'Chaque habitant connu a rejoint Nox Arca.', 'VILLE COMPLÈTE', true);
@@ -3786,7 +4082,7 @@ import {
         html += this.serviceButton('care-discipline', 'Exercice de communication', '+12 discipline sans réduire le lien.', '45 CRÉDITS', this.state.credits < 45);
         html += this.serviceButton('care-balance', 'Veillée silencieuse', 'Réduit faim et fatigue de 20, +5 lien.', '1 ENCENS', (this.state.inventory.incense || 0) < 1);
       } else if (type === 'shop') {
-        const shopItems = ['ration', 'medgel', 'ether', 'stimulant', 'incense'];
+        const shopItems = ['ration', 'medgel', 'ether', 'stimulant', 'incense', 'bivouac'];
         for (const id of shopItems) {
           const item = ITEMS[id];
           html += this.serviceButton(`buy:${id}`, item.name, item.description, `${item.price} CRÉDITS`, this.state.credits < item.price);
@@ -3802,6 +4098,13 @@ import {
           const remaining = Math.ceil(this.state.expeditionReadyAt - this.state.timeMinutes);
           html += this.serviceButton('noop', 'Expédition en cours', `Retour estimé dans ${Math.floor(remaining / 60)} h ${remaining % 60} min de temps de jeu.`, 'EN MISSION', true);
         }
+        const { rift } = this.state.companion;
+        html += '<hr class="service-divider">';
+        if (rift.active) {
+          const next = describeRift(rift.active.depth, p.level);
+          html += this.serviceButton('rift:enter', `Faille profonde · palier ${rift.active.depth}`, `${next.boss ? 'Veilleur de palier. ' : ''}${next.law.name} : ${next.law.text}. Aucun soin entre deux paliers enchaînés.`, `MISE EN JEU : ${rift.active.bank} CRÉDITS`);
+          html += this.serviceButton('rift:leave', 'Remonter avec la mise', 'Met fin à la descente et encaisse les crédits.', `+${rift.active.bank} CRÉDITS`);
+        } else html += this.serviceButton('rift:start', 'Descendre dans la Faille profonde', `Défi facultatif : des paliers sans fin, une règle différente à chacun. Continuer augmente la mise, tomber la vide. Record : palier ${rift.best}.`, 'TROPHÉE TOUS LES 5 PALIERS');
       } else if (type === 'security') {
         html += this.serviceButton('security-report', 'Rapport de défense', `Cité ${this.getCityScore()} · ${this.getShardCount()}/4 Éclats · ${this.state.recruited.length}/12 habitants.`, this.canEnterVoid() ? 'SCEAU OUVERT' : 'SCEAU STABLE');
         html += this.serviceButton('security-drill', 'Simulation d’invasion', 'Combat d’élite contre une sentinelle. Récompense élevée, aucune perte de crédits.', 'ENTRAÎNEMENT');
@@ -3906,13 +4209,13 @@ import {
       } else if (action === 'sleep') {
         const currentDay = formatTime(this.state.timeMinutes).day;
         if (Number(this.state.lastSleepDay || 0) === currentDay) { this.toast('Le Cœur a déjà accordé une récupération complète aujourd’hui.'); return; }
-        const time = formatTime(this.state.timeMinutes);
+        const time = formatTime(this.state.timeMinutes); const late = isLate(this.state.timeMinutes); const { life } = this.state.companion;
         let untilMorning = (24 - time.hours + 7) * 60 - time.minutes;
         if (time.hours < 7) untilMorning = (7 - time.hours) * 60 - time.minutes;
         untilMorning = Math.max(240, untilMorning);
         this.advanceTime(untilMorning, false, { resting: true });
         this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
-        p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
+        p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; life.charge = 0; life.dissonant = false; if (late) p.discipline = clamp(p.discipline + 1, 0, 100); p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
         this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.');
       } else if (action === 'wait') {
         this.advanceTime(180);
@@ -3952,9 +4255,9 @@ import {
       } else if (action === 'craft-ether') {
         if (this.consumeItem('spore', 1) && this.consumeItem('scrap', 1)) { this.state.inventory.ether += 1; this.toast('Un condensat d’écho synthétisé.'); }
       } else if (action === 'clinic-free') {
-        const today = formatTime(this.state.timeMinutes).day; this.state.dailyClinicDay = today; p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 15, 0, 100); this.audio.play('heal');
+        const today = formatTime(this.state.timeMinutes).day; this.state.dailyClinicDay = today; this.state.companion.life.dissonant = false; p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 15, 0, 100); this.audio.play('heal');
       } else if (action === 'clinic-full') {
-        if (this.spendCredits(65)) { p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 40, 0, 100); this.audio.play('heal'); }
+        if (this.spendCredits(65)) { this.state.companion.life.dissonant = false; p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 40, 0, 100); this.audio.play('heal'); }
       } else if (action === 'clinic-morale') {
         if (this.spendCredits(40)) { p.morale = clamp(p.morale + 20, 0, 100); p.bond = clamp(p.bond + 5, 0, 100); this.audio.play('heal'); }
       } else if (action === 'arena-challenge') {
@@ -3966,12 +4269,18 @@ import {
         if (this.state.arenaCups.active) { this.toast('Termine ou abandonne la coupe en cours avant le Champion.'); return; }
         const enemy = this.makeEnemy({ id: 'arena_elite', name: 'COLOSSE CHITINEUX', style: 'titan', color: '#ffcf6e', level: Math.max(8, p.level + 1) }, { boss: true });
         enemy.arena = true; enemy.eliteReward = !this.state.arenaEliteRewardClaimed; this.closeOverlays(); this.startBattle(enemy); return;
+      } else if (action.startsWith('drill:')) {
+        this.openTrial('SÉANCE DES CLOCHES', 'Frappe quand le battant traverse la zone claire.', this.state.trainingLevel, (hits) => {
+          this.handleServiceClick({ target: { closest: () => ({ dataset: { serviceAction: `train:${action.slice(6)}:${hits === 3 ? 1 : 0}` } }) } });
+          this.toast(hits === 3 ? 'Accord parfait : +3 au lieu de +2.' : 'Séance terminée : +2.');
+        });
+        return;
       } else if (action.startsWith('train:')) {
-        const stat = action.split(':')[1];
+        const [, stat, perfect] = action.split(':'); const bonus = Number(perfect) || 0;
         const cost = 28 + this.state.trainingLevel * 4;
         if (p.fatigue >= 88) this.toast('Ton partenaire est trop fatigué.');
         else if (this.spendCredits(cost)) {
-          p[stat] += 2; if (stat === 'guard') { p.maxHp += 5; p.hp += 5; } if (stat === 'spirit') { p.maxMp += 4; p.mp += 4; }
+          p[stat] += 2 + bonus; if (stat === 'guard') { p.maxHp += 5; p.hp += 5; } if (stat === 'spirit') { p.maxMp += 4; p.mp += 4; }
           p.fatigue = clamp(p.fatigue + 18, 0, 100); p.hunger = clamp(p.hunger + 8, 0, 100); p.discipline = clamp(p.discipline + 2, 0, 100); this.advanceTime(120); this.state.trainingLevel += 1; this.audio.play('skill'); this.checkEvolution();
         }
       } else if (action.startsWith('track:')) {
@@ -3992,6 +4301,10 @@ import {
         if (this.spendCredits(35)) { this.state.expeditionActive = true; this.state.expeditionReadyAt = this.state.timeMinutes + 360; this.toast('Rook-Ø est parti pour six heures.'); }
       } else if (action === 'expedition-claim') {
         const credits = irand(80, 150); const spores = irand(1, 3); const scraps = irand(1, 3); this.state.credits += credits; this.state.inventory.spore += spores; this.state.inventory.scrap += scraps; if (chance(.28)) this.state.inventory.coreSeed += 1; this.state.expeditionActive = false; this.toast(`Convoi : +${credits} crédits, +${spores} spores, +${scraps} alliages.`); this.audio.play('victory');
+      } else if (action.startsWith('rift:')) {
+        const { rift } = this.state.companion;
+        if (action === 'rift:leave') this.leaveRift();
+        else { if (!rift.active) rift.active = { depth: 1, bank: 0 }; this.enterRift(); return; }
       } else if (action === 'security-report') {
         this.showDialogue('KHEPRI-7', [this.canEnterVoid() ? 'Le dernier sceau est ouvert. La Porte violette est stable.' : `Le sceau exige encore ${Math.max(0, 100 - this.getCityScore())} points de cité et ${Math.max(0, 4 - this.getShardCount())} Éclat(s).`]); return;
       } else if (action === 'security-drill') {
@@ -4048,6 +4361,24 @@ import {
       ]);
     }
 
+    enterRift() {
+      const { depth } = this.state.companion.rift.active; const stage = describeRift(depth, this.state.partner.level);
+      const enemy = this.makeEnemy(stage.source, { boss: stage.boss, patrolId: null, level: stage.level });
+      for (const [key, factor] of Object.entries(stage.law.factors)) enemy[key] = Math.round(enemy[key] * factor);
+      enemy.hp = enemy.maxHp; enemy.rift = depth; enemy.riftLaw = stage.law.name; enemy.credits = 0; enemy.xp = Math.round(enemy.xp * .5);
+      this.closeOverlays();
+      this.startBattle(enemy);
+    }
+
+    leaveRift() {
+      const { rift } = this.state.companion;
+      if (!rift.active) return;
+      this.state.credits = Math.min(SAVE_VALUE_LIMITS.counter, this.state.credits + rift.active.bank);
+      this.toast(`Remontée réussie : +${rift.active.bank} crédits.`, 3000);
+      rift.active = null;
+      this.updateHud(); this.saveGame(false);
+    }
+
     confirmRebirth() {
       const accepted = window.confirm('La renaissance ramène le partenaire au niveau 1 et au stade I, tout en transmettant une partie de ses statistiques. La ville et les objets restent intacts. Continuer ?');
       if (!accepted) return;
@@ -4064,6 +4395,7 @@ import {
       const evolutions = [...p.evolutions];
       this.state.partner = makeDefaultState(starter).partner;
       this.state.partnerCare = normalizeCareState();
+      this.state.companion.life = normalizeCompanion().life;
       this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       Object.assign(this.state.partner, {
         name: previousName, rebirths, evolutions,
@@ -4078,7 +4410,7 @@ import {
       this.state.partner.maxMp += bonus.spirit * 2; this.state.partner.mp = this.state.partner.maxMp;
       this.audio.play('evolution'); this.flash = 1;
       this.closeOverlays();
-      this.showDialogue('LE CŒUR', [`${previousName} revient sous sa forme initiale, mais son nouveau corps porte la mémoire de ${rebirths} cycle(s).`, 'Les évolutions déjà découvertes restent inscrites dans les Archives.']);
+      this.showDialogue('LE CŒUR', [`${previousName} revient sous sa forme initiale, mais son nouveau corps porte la mémoire de ${rebirths} cycle(s)${this.state.companion.techniques.known.length ? ' et tous les gestes appris auprès des Échos' : ''}.`, 'Les évolutions déjà découvertes restent inscrites dans les Archives.']);
       this.saveGame(false);
     }
 
@@ -4088,6 +4420,7 @@ import {
         this.state.flags.combatTutorialSeen = true;
         this.showDialogue('PROTOCOLE DU LIEN', [
           'Un combat se gagne en donnant des ordres, pas en contrôlant directement votre partenaire. Attaquer, Technique, Défendre, Encourager et Soin ont chacun un rôle ; les touches 1 à 6 les sélectionnent aussi.',
+          'Tu peux aussi lui faire confiance : en mode INSTINCT, il agit seul selon ta consigne et tu restes libre d’intervenir. Appuyer au moment de l’impact accorde votre lien ou amortit le coup reçu. Un Écho souvent observé finit par transmettre sa technique.',
           'La faim, la fatigue, le moral, la discipline et le lien influencent l’obéissance. Chaque échange remplit la Synchronisation : à 100 %, l’Unisson déclenche un pouvoir propre à la forme actuelle.',
           'Quitter un combat reprend au point enregistré avant l’affrontement, avec les PV, PE et objets d’entrée. Aucune récompense n’est accordée avant une victoire résolue.',
         ], () => {
@@ -4106,6 +4439,9 @@ import {
         enemy: deepClone(enemy),
         phase: 'player',
         timer: 0,
+        instinctTimer: 0,
+        cheered: true,
+        learned: null,
         turn: 1,
         allyGuard: false,
         enemyGuard: false,
@@ -4120,7 +4456,7 @@ import {
         result: null,
         log: enemy.arenaCupId
           ? `${ARENA_CUPS[enemy.arenaCupId].name} · Manche ${enemy.arenaCupRound + 1}/3 · ${enemy.name}`
-          : `${enemy.name} bloque le passage.`,
+          : enemy.rift ? `Palier ${enemy.rift} · ${enemy.riftLaw} · ${enemy.name}` : `${enemy.name} bloque le passage.`,
       };
       this.gamepadCommandIndex = 0;
       DOM.battleUi.classList.remove('hidden');
@@ -4146,12 +4482,58 @@ import {
         <button data-command="encourage"><strong>4 · ENCOURAGER</strong><small>Renforce obéissance, moral et PE.</small></button>
         <button data-command="item"><strong>5 · SOIN RAPIDE</strong><small>Utilise automatiquement le meilleur objet.</small></button>
         <button data-command="sync"><strong>6 · UNISSON</strong><small>Effet propre à ${form?.name || 'la forme'} · disponible à 100 %.</small></button>
+        ${this.state.companion.techniques.equipped.map((id, index) => `<button data-command="tech:${id}"><strong>${7 + index} · ${TECHNIQUES[id].technique}</strong><small>${TECHNIQUES[id].text} ${TECHNIQUES[id].cost} PE.</small></button>`).join('')}
       `;
+      this.renderTactics();
+    }
+
+    renderTactics() {
+      const { instinct, stance } = this.state.companion.techniques;
+      DOM.battleTactics.innerHTML = `
+        <button type="button" data-tactic="instinct" aria-pressed="${instinct}"><kbd>R</kbd>${instinct ? 'INSTINCT' : 'ORDRES'}</button>
+        <button type="button" data-tactic="stance" title="${STANCES[stance].text}"><kbd>T</kbd>${STANCES[stance].name}</button>
+        <button type="button" data-tactic="cheer"><kbd>ESPACE</kbd>SOUTENIR À L’IMPACT</button>`;
+    }
+
+    setTactic(kind) {
+      const tactics = this.state.companion.techniques;
+      if (kind === 'instinct') tactics.instinct = !tactics.instinct; else tactics.stance = nextStance(tactics.stance);
+      if (this.battle) this.battle.instinctTimer = 0;
+      this.audio.play('ui'); this.renderTactics();
+      this.announce(kind === 'instinct' ? (tactics.instinct ? 'Mode instinct : le partenaire agit seul.' : 'Mode ordres.') : `Consigne ${STANCES[tactics.stance].name}. ${STANCES[tactics.stance].text}`);
+    }
+
+    /** Un seul essai par coup porté : accorder le lien sur une frappe alliée, amortir un coup reçu. */
+    cheer() {
+      const b = this.battle;
+      if (!b || b.cheered || b.ended || b.phase === 'player') return;
+      b.cheered = true;
+      const p = this.state.partner; const lunge = b.lastTarget === 'enemy' ? b.allyLunge : b.enemyLunge;
+      if (lunge <= .08) return;
+      if (b.lastTarget === 'enemy') { this.gainBattleSync(6); this.pushBattleEffect('ally', { text: 'ACCORD', support: true, color: '#ffe27a' }); } else {
+        const spared = Math.min(p.maxHp - p.hp, Math.ceil(b.lastHit * .15));
+        p.hp += spared; this.pushBattleEffect('ally', { text: `AMORTI +${spared}`, support: true, color: '#8de7ff' });
+      }
+      this.audio.play('lantern');
+    }
+
+    getBattleKeys() {
+      return [['1', 'attack'], ['2', 'skill'], ['3', 'guard'], ['4', 'encourage'], ['5', 'item'], ['6', 'sync'],
+        ...this.state.companion.techniques.equipped.map((id, index) => [String(7 + index), `tech:${id}`])];
+    }
+
+    noteTechnique(style, points) {
+      const learned = observeTechnique(this.state.companion.techniques, style, points);
+      if (learned && this.battle) { this.battle.learned = learned; this.buildBattleCommands(); }
+      return learned;
     }
 
     updateBattle(dt, gamepad) {
       if (!this.battle) return;
       const b = this.battle;
+      if (b.phase !== 'player' && (this.input.consume(' ', 'e') || gamepad.action)) this.cheer();
+      if (this.input.consume('r') || gamepad.cancel) this.setTactic('instinct');
+      if (this.input.consume('t') || gamepad.menu) this.setTactic('stance');
       // Arrêt sur impact : quelques images figées donnent leur poids aux coups.
       if (b.hitStop > 0) { b.hitStop -= dt; this.updateBattleUi(); return; }
       const reducedMotion = this.getAccessibilitySettings().reducedMotion;
@@ -4165,7 +4547,7 @@ import {
       b.skillBurst = Math.max(0, b.skillBurst - dt * 2.8);
 
       if (b.phase === 'player') {
-        const keyCommands = [['1', 'attack'], ['2', 'skill'], ['3', 'guard'], ['4', 'encourage'], ['5', 'item'], ['6', 'sync']];
+        const keyCommands = this.getBattleKeys();
         for (const [key, command] of keyCommands) {
           if (this.input.consume(key)) {
             this.gamepadCommandIndex = keyCommands.findIndex((entry) => entry[1] === command);
@@ -4182,6 +4564,12 @@ import {
         if (gamepad.action) {
           const selected = keyCommands[this.gamepadCommandIndex]?.[1] || 'attack';
           this.battleCommand(selected);
+        }
+        const { instinct, stance, equipped } = this.state.companion.techniques;
+        if (instinct && b.phase === 'player' && (b.instinctTimer += dt) > .95) {
+          b.instinctTimer = 0;
+          const partner = this.state.partner;
+          this.battleCommand(chooseInstinct({ stance, partner, battle: b, equipped, inventory: this.state.inventory, signature: getTechniqueProfile(partner.formId) }), true);
         }
       } else if (b.timer > 0) {
         b.timer -= dt;
@@ -4208,12 +4596,16 @@ import {
 
     /** Effet visuel d'un échange : `side` désigne la cible. N'influe jamais sur les règles. */
     pushBattleEffect(side, options) {
+      if (!options.support) { this.battle.cheered = false; this.battle.lastTarget = side; this.battle.lastHit = Number(options.text) || 0; }
       this.battle.effects = [...(this.battle.effects || []), { side, age: 0, ...options }];
     }
 
-    battleCommand(command) {
+    /** `instinct` : le partenaire choisit seul. Il obéit alors toujours, mais frappe un peu moins fort. */
+    battleCommand(command, instinct = false) {
       const b = this.battle;
       if (!b || b.phase !== 'player' || b.ended) return;
+      b.instinctTimer = 0;
+      const edge = (instinct ? .92 : 1) * (this.state.companion.life.dissonant ? .92 : 1);
       const p = this.state.partner;
       const form = FORMS[p.formId];
       const obedienceBase = .54 + p.discipline * .0026 + p.bond * .0018 + p.morale * .0008 + b.focus * .08 + this.getDifficulty().obedience;
@@ -4277,8 +4669,9 @@ import {
         return;
       }
 
-      const obeyed = chance(obedience + (command === 'guard' ? .08 : 0));
+      const obeyed = instinct || chance(obedience + (command === 'guard' ? .08 : 0));
       if (!obeyed) {
+        this.state.companion.life.moment = 'defiance';
         p.morale = clamp(p.morale - 3, 0, 100);
         p.discipline = clamp(p.discipline + .35, 0, 100);
         b.focus = 0;
@@ -4304,15 +4697,16 @@ import {
       let damageResult = null;
       if (command === 'attack') {
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
-        const damage = this.calculateDamage(p, b.enemy, 1.0, false, enemyWasGuarding);
+        const damage = this.calculateDamage(p, b.enemy, edge, false, enemyWasGuarding);
         damageResult = resolveFinalBossDamage(b.enemy, damage.amount);
         b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = damage.critical ? .5 : .25; this.audio.play('hit');
         this.pushBattleEffect('enemy', { text: damage.amount, critical: damage.critical, color: form.color });
         this.spawnParticles(690, 245, form.color, damage.critical ? 24 : 12, 105);
         this.gainBattleSync(damage.critical ? 18 : 13);
         this.setBattleLog(`${p.name} frappe : ${damage.amount} dégâts${damage.critical ? ' — COUP CRITIQUE !' : ''}`);
-      } else if (command === 'skill') {
-        const profile = getTechniqueProfile(p.formId);
+      } else if (command === 'skill' || TECHNIQUES[command.slice(5)]) {
+        const learned = command === 'skill' ? null : TECHNIQUES[command.slice(5)];
+        const profile = learned || getTechniqueProfile(p.formId);
         const cost = profile.cost;
         if (p.mp < cost) {
           this.setBattleLog(`Il faut ${cost} PE pour utiliser ${profile.technique}.`);
@@ -4329,13 +4723,14 @@ import {
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
         const guardBroken = enemyWasGuarding && profile.effect.breaksEnemyGuard === true;
         const weatherBonus = getWeatherTechniqueMultiplier(this.getWeather(), form.style);
-        const damage = this.calculateDamage(techniqueActor, b.enemy, profile.damageMultiplier * weatherBonus, spiritDamage, enemyWasGuarding && !guardBroken, profile);
+        const damage = this.calculateDamage(techniqueActor, b.enemy, profile.damageMultiplier * weatherBonus * edge, spiritDamage, enemyWasGuarding && !guardBroken, profile);
         const resolution = resolveTechnique({
           formId: p.formId,
           actor: p,
           target: b.enemy,
           battle: b,
           damage: damage.amount,
+          learned,
         });
         damageResult = resolution.damageResult;
         b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1; b.allyRanged = true; this.shake = .45;
@@ -4415,6 +4810,7 @@ import {
         damage = this.calculateDamage(e, p, e.final ? 1.7 : 1.35, true, allyWasGuarding);
         this.audio.play('skill'); b.skillBurst = 1;
         this.setBattleLog(`${e.name} libère une technique : ${damage.amount} dégâts.`);
+        this.noteTechnique(e.style, 1);
       } else {
         damage = this.calculateDamage(e, p, 1.0, false, allyWasGuarding);
         this.audio.play('hit');
@@ -4465,11 +4861,12 @@ import {
       DOM.battleEnemyName.textContent = `${b.enemy.name} · NIV. ${b.enemy.level}`;
       DOM.battleEnemyHp.style.width = pct(b.enemy.hp, b.enemy.maxHp);
       for (const bar of [DOM.battleAllyHp, DOM.battleEnemyHp]) bar.parentElement?.style.setProperty('--hp', bar.style.width);
-      DOM.battleEnemyStatus.textContent = b.enemyGuard ? 'EN GARDE' : b.enemy.final && b.enemy.phaseTwo ? 'PHASE D’ANNULATION' : 'HOSTILE';
+      DOM.battleEnemyStatus.textContent = b.enemyGuard ? 'EN GARDE' : b.enemy.final && b.enemy.phaseTwo ? 'PHASE D’ANNULATION' : isEnemyFocusing(b) ? 'SE CONCENTRE · TECHNIQUE' : 'HOSTILE';
+      DOM.battleEnemyStatus.dataset.focus = String(isEnemyFocusing(b) && !b.ended);
       DOM.battleCommands.querySelectorAll('button').forEach((button, index) => {
-        const syncCommand = button.dataset.command === 'sync';
+        const syncCommand = button.dataset.command === 'sync'; const cost = TECHNIQUES[button.dataset.command.slice(5)]?.cost || 0;
         const ready = syncCommand && b.sync >= 100;
-        button.disabled = b.phase !== 'player' || b.ended || (syncCommand && !ready);
+        button.disabled = b.phase !== 'player' || b.ended || (syncCommand && !ready) || p.mp < cost;
         button.classList.toggle('sync-ready', ready);
         button.classList.toggle('gamepad-selected', b.phase === 'player' && index === this.gamepadCommandIndex);
         button.setAttribute('aria-pressed', String(index === this.gamepadCommandIndex));
@@ -4508,7 +4905,9 @@ import {
         this.toast('Cette manche ne correspond plus à la série active. Reprends la coupe auprès de Skarn.', 5000);
         return;
       }
-      const p = this.state.partner;
+      const p = this.state.partner; const { companion } = this.state;
+      const learned = this.noteTechnique(enemy.style, enemy.boss ? 2 : 1) || this.battle.learned;
+      if (companion.life.moment !== 'defiance') companion.life.moment = 'triumph';
       DOM.battleUi.classList.add('hidden');
       this.mode = 'world';
       document.body.classList.remove('in-battle');
@@ -4544,6 +4943,12 @@ import {
         this.state.arenaEliteRewardClaimed = true;
       }
       if (enemy.arena) this.state.arenaWins += 1;
+      const trophy = enemy.rift ? getRiftTrophy(enemy.rift) : null;
+      if (enemy.rift) {
+        companion.rift.best = Math.max(companion.rift.best, enemy.rift);
+        companion.rift.active = { depth: enemy.rift + 1, bank: getRiftBank(enemy.rift) };
+        if (trophy) this.state.inventory[trophy] += 1;
+      }
       if (cupResult) {
         this.state.arenaCups = cupResult.state;
         if (cupResult.reward) {
@@ -4572,6 +4977,11 @@ import {
       this.saveGame(false);
 
       const afterProgress = () => {
+        if (!learned) { presentResult(); return; }
+        const taught = TECHNIQUES[learned]; const equipped = companion.techniques.equipped.includes(learned);
+        this.showDialogue('TECHNIQUE APPRISE', [`À force d’observer, ${p.name} a compris le geste : ${taught.technique}. ${taught.text}`, equipped ? 'Elle est prête pour le prochain combat.' : 'Équipe-la depuis la Console, onglet Partenaire.'], presentResult);
+      };
+      const presentResult = () => {
         if (cupResult) {
           const summary = cupResult.completed
             ? [
@@ -4583,6 +4993,16 @@ import {
               'Tu peux préparer ton partenaire avant la prochaine manche. Skarn conserve ta place même si tu quittes la cité ou recharges ta partie.',
             ];
           this.showDialogue('SKARN — COUPES DE LA CITÉ', summary, () => this.openService('arena', RESIDENTS.skarn.name));
+        } else if (enemy.rift) {
+          const next = describeRift(enemy.rift + 1, p.level); const { bank } = companion.rift.active;
+          this.showDialogue('FAILLE PROFONDE', [
+            `Palier ${enemy.rift} franchi. Mise : ${bank} crédits.${trophy ? ` Trophée conservé : ${ITEMS[trophy].name}.` : ''} Il reste ${Math.ceil(p.hp)}/${p.maxHp} PV et ${Math.ceil(p.mp)}/${p.maxMp} PE.`,
+            `Palier ${enemy.rift + 1}${next.boss ? ' — Veilleur' : ''} · ${next.law.name} : ${next.law.text}.`,
+          ], null, {
+            choicePrompt: `Continuer double le risque : une chute vide la mise de ${bank} crédits.`,
+            choices: [{ id: 'down', label: 'Descendre encore' }, { id: 'up', label: `Remonter · +${bank} crédits` }],
+            onChoice: (choice) => { if (choice.id === 'down') this.enterRift(); else this.leaveRift(); },
+          });
         } else if (enemy.final) {
           this.showEnding();
         } else if (presentRecruitment) {
@@ -4612,7 +5032,8 @@ import {
 
     resolveDefeat() {
       const enemy = this.battle.enemy;
-      const arena = Boolean(enemy.arena);
+      const arena = Boolean(enemy.arena || enemy.rift);
+      if (enemy.rift) this.state.companion.rift.active = null;
       const failedCup = enemy.arenaCupId ? ARENA_CUPS[enemy.arenaCupId] : null;
       if (failedCup) this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       DOM.battleUi.classList.add('hidden');
@@ -4633,7 +5054,7 @@ import {
       this.reconcilePartnerCare();
       this.changeMap('city', 480, 360, null, 0);
       this.showDialogue('VESPERA — SIGNAL D’URGENCE', [
-        `Le Cœur a rappelé votre lien avant sa rupture. ${lost ? `${lost} crédits ont été perdus pendant l’extraction.` : 'L’Arène a couvert le coût de l’extraction.'}`,
+        `Le Cœur a rappelé votre lien avant sa rupture. ${lost ? `${lost} crédits ont été perdus pendant l’extraction.` : enemy.rift ? 'La mise de la descente est perdue ; tes propres crédits sont intacts.' : 'L’Arène a couvert le coût de l’extraction.'}`,
         failedCup ? `${failedCup.name} : la série est terminée. Les records et trophées déjà acquis sont conservés ; Skarn proposera une nouvelle tentative.` : '',
         'La défaite n’efface rien : entraîne ton partenaire, soigne ses besoins ou recrute de nouveaux services avant de repartir.',
       ]);
@@ -4888,7 +5309,7 @@ import {
           if (partner) drops.push([partner.x, partner.y + 14, -.26]);
         }
       } else if (!this.lastWake) this.lastWake = { x: player.x, y: player.y };
-      for (const patrol of map.patrols || []) {
+      for (const patrol of this.getPatrols(map)) {
         if (!this.isPatrolActive(patrol.id) || !chance(.12)) continue;
         const position = this.getPatrolPosition(patrol);
         drops.push([position.x, position.y + 16, -.2]);
@@ -5084,6 +5505,8 @@ import {
       const moving = this.getAccessibilitySettings().reducedMotion ? 0 : .8;
       this.drawMechanics(map, drawables);
       this.addScenery(map, drawables);
+      for (const spot of this.getForage()) drawables.push({ y: spot.y, foot: null, draw: () => drawForage(ctx, spot, this.elapsed) });
+      if (FISHING_SPOTS[map.id]) drawables.push({ y: FISHING_SPOTS[map.id].y - 18, foot: null, draw: () => drawShore(ctx, FISHING_SPOTS[map.id], this.elapsed) });
       if (map.id === 'city') {
         drawables.push({ y: 20, foot: null, draw: () => this.drawCityProjectEffects() });
         drawables.push({ y: 300, foot: 318, draw: () => this.drawCore() });
@@ -5148,7 +5571,7 @@ import {
             },
           });
         }
-        for (const patrol of map.patrols || []) {
+        for (const patrol of this.getPatrols(map)) {
           if (!this.isPatrolActive(patrol.id)) continue;
           const position = this.getPatrolPosition(patrol);
           const { player } = this.state; const alert = Math.hypot(player.x - position.x, player.y - position.y) < 92;
@@ -5186,15 +5609,7 @@ import {
       if (this.sceneryKey !== map.id) {
         this.sceneryKey = map.id;
         const buildings = map.id === 'city' ? [...Object.values(BUILDINGS), { x: 420, y: 215, w: 120, h: 120 }] : [];
-        const mechanic = SECTOR_MECHANICS[map.id];
-        const clear = [
-          ...(map.openings || []).map((point) => ({ ...point, range: 58 })),
-          ...(map.id === 'city' ? this.getCityPortals().map(({ x, y }) => ({ x, y, range: 52 })) : []),
-          ...[map.sanctuary, map.guardian, map.shard, map.boss, SECTOR_SECRETS[map.id]].filter(Boolean),
-          ...(map.events || []).map(({ trigger }) => trigger),
-          ...(mechanic?.points || mechanic?.pads || []),
-        ];
-        this.scenery = buildScenery(map, { obstacles: [...(map.obstacles || []), ...buildings], clear, waterAt: (x, y) => sampleWater(this.terrain, x, y) });
+        this.scenery = buildScenery(map, { obstacles: [...(map.obstacles || []), ...buildings], clear: this.getClearPoints(map), waterAt: (x, y) => sampleWater(this.terrain, x, y) });
       }
       const { player } = this.state; const night = 1 - getSun(this.state.timeMinutes).daylight;
       const still = this.getAccessibilitySettings().reducedMotion;
@@ -5964,7 +6379,9 @@ import {
       const tracked = this.getTrackedTransitionId(map.region, map.id);
       for (const transition of getSectorTransitions(map.region, map.id, this.state)) { const { from } = transition; dot(clamp(from.x, 14, W - 14), clamp(from.y, 20, H - 20), transition.connectionId === tracked ? '#ffc975' : this.getTransitionStatus(transition, map.region).available ? '#8bf0b2' : '#ff7d8e', transition.connectionId === tracked ? 3 : 2); }
       if (map.sanctuary) dot(map.sanctuary.x, map.sanctuary.y, '#8de7ff');
-      for (const patrol of map.patrols || []) if (this.isPatrolActive(patrol.id)) { const position = this.getPatrolPosition(patrol); dot(position.x, position.y, '#ff9f7a', 1.6); }
+      for (const patrol of this.getPatrols(map)) if (this.isPatrolActive(patrol.id)) { const position = this.getPatrolPosition(patrol); dot(position.x, position.y, patrol.wanderer ? '#ffe27a' : '#ff9f7a', patrol.wanderer ? 2.6 : 1.6); }
+      for (const spot of this.getForage()) dot(spot.x, spot.y, '#9ff0a8', 1.6);
+      if (FISHING_SPOTS[map.id]) dot(FISHING_SPOTS[map.id].x, FISHING_SPOTS[map.id].y, '#5fc6ff', 2);
       for (const resident of Object.values(RESIDENTS)) if (resident.map === map.id && !this.state.recruited.includes(resident.id)) dot(resident.x, resident.y, '#d9b8ff');
       if (map.guardian && !this.state.flags[map.guardian.defeatFlag]) dot(map.guardian.x, map.guardian.y, '#ff5277', 3);
       dot(this.state.player.x, this.state.player.y, '#ffffff', 2.6);
@@ -6027,6 +6444,10 @@ import {
       const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 58 : 0;
       drawShadow(ctx, x, y + 17, 17 + form.stage * 4, 6, .3);
       drawCreature(ctx, x, y - height, stageScale, form.style, form.color, facing, form.stage, this.elapsed, { mark: p.bond >= 85, walk: this.walk });
+      if (this.mirrorPass || this.launch) return;
+      const mood = getMood(p, this.state.companion.life, this.state.timeMinutes);
+      // Un besoin reste affiché ; une simple humeur ne passe que de temps en temps.
+      if (mood && (['ill', 'charge', 'hungry', 'tired'].includes(mood.id) || this.elapsed % 9 < 3)) drawMood(uiCtx, x + 15, y - 46 - form.stage * 6, mood.id, this.elapsed);
     }
 
     drawEntityLabel(x, y, title, subtitle = '') {

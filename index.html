@@ -99,6 +99,17 @@
         <div id="service-content"></div>
       </section>
 
+      <section id="trial" class="hidden" role="dialog" aria-modal="true" aria-labelledby="trial-title" aria-describedby="trial-text">
+        <h2 id="trial-title">ÉPREUVE</h2>
+        <p id="trial-text"></p>
+        <div id="trial-track" aria-hidden="true"><i></i><b></b></div>
+        <p id="trial-pips" aria-hidden="true">· · ·</p>
+        <div class="trial-actions">
+          <button type="button" id="trial-press" class="primary">MAINTENANT</button>
+          <button type="button" id="trial-skip">Sans rythme</button>
+        </div>
+      </section>
+
       <section id="battle-ui" class="hidden" role="region" aria-label="Combat">
         <div id="battle-log" role="status" aria-live="polite" aria-atomic="true">Le combat commence.</div>
         <div id="battle-status-row">
@@ -113,6 +124,7 @@
             <small id="battle-enemy-status">Hostile</small>
           </div>
         </div>
+        <div id="battle-tactics" role="group" aria-label="Conduite du partenaire"></div>
         <div id="battle-commands"></div>
       </section>
 
