@@ -112,7 +112,7 @@ import {
 import {
   RESIDENT_RECORDS,
   getCityConversation,
-  getGatheringSpot,
+  getPairLines,
   getWelcome,
 } from './city-life.js';
 import {
@@ -128,7 +128,10 @@ import { getCurrentStep, recordStep } from './first-steps.js';
 import { EFFORT, MEAL_WEIGHT, getBuild, getCoat, getIdealWeight, getInheritance, getLifeAge, shiftWeight, WEIGHT_LIMITS } from './partner-body.js';
 import { SECRET_FORMS, SECRET_FORM_IDS, findSecretForm } from './secret-forms.js';
 import { DISTRICT_SIDES, DISTRICT_WISHES, acceptWish, chooseDistrict, getDistrictBalance, getWishStatus } from './district-wishes.js';
-import { drawDistrict } from './district-art.js';
+import { drawDistrict, drawProp } from './district-art.js';
+import { EVENT_IDS, EVENT_SPOT, MARKET_LOT, finishEvent, getCityEvent, getPrice } from './city-events.js';
+import { getRoutine, stepWalkers } from './city-routine.js';
+import { drawEvolution } from './evolution-scene.js';
 import { ACT_SECONDS, IDLE_DELAY, chooseIdleAct, drawActProps, drawSnooze, getActPose } from './partner-acts.js';
 import { ScorePlayer, makeScene } from './score.js';
 import { QUEST_IDS, RESIDENT_QUESTS, acceptQuest, completeQuest, getQuestStatus } from './resident-quests.js';
@@ -825,6 +828,7 @@ import {
     { id: 'promises', name: 'DOUZE PROMESSES TENUES', text: 'Répondre à la demande de chaque habitant.', test: (g) => g.state.companion.quests.done.length >= QUEST_IDS.length },
     { id: 'districts', name: 'UNE VILLE CHOISIE', text: 'Décider de l’avenir des douze quartiers.', test: (g) => Object.keys(g.state.companion.district.choices).length >= QUEST_IDS.length },
     { id: 'secret_form', name: 'HORS DES QUATRE VOIES', text: 'Atteindre une forme secrète.', test: (g) => SECRET_FORM_IDS.some((id) => g.state.partner.evolutions.includes(id)) },
+    { id: 'city_events', name: 'LA VILLE A UN CALENDRIER', text: 'Vivre une fête, un marché et une alerte à Nox Arca.', test: (g) => g.state.companion.district.events.seen.length >= EVENT_IDS.length },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -2033,6 +2037,7 @@ import {
         this.updateGamepadUi(gamepad, DOM.accessibilityPanel);
         return;
       }
+      if (this.evolution) { this.evolution.time += dt; if (this.evolution.reveal !== null) this.evolution.reveal += dt; }
       // Le dialogue peut couvrir le titre : la modale visible reçoit toujours les commandes.
       if (!DOM.dialogue.classList.contains('hidden')) {
         if (DOM.dialogueChoices.childElementCount) this.updateGamepadUi(gamepad, DOM.dialogue);
@@ -2130,6 +2135,7 @@ import {
     }
 
     updateWorld(dt, gamepad) {
+      this.updateWalkers(dt);
       let mx = 0;
       let my = 0;
       if (this.input.isDown('arrowleft', 'a', 'q', 'left')) mx -= 1;
@@ -2303,6 +2309,12 @@ import {
         if (this.state.recruited.length >= 2) {
           list.push({ type: 'gathering', id: 'gathering', x: 580, y: 348, range: 34, label: 'Écouter les habitants' });
         }
+        const routine = this.getRoutine();
+        for (const [id, { act, spot, partner }] of Object.entries(routine)) {
+          if (act === 'meet' && id < partner) list.push({ type: 'meeting', id: `meet_${id}`, x: (spot.x + routine[partner].spot.x) / 2, y: spot.y, range: 40, label: `Écouter ${RESIDENTS[id].name} et ${RESIDENTS[partner].name}`, data: [id, partner] });
+        }
+        const event = getCityEvent(this.state);
+        if (event?.open) list.push({ type: 'city-event', id: `event_${event.id}`, ...EVENT_SPOT, range: 44, label: event.label });
         for (const portal of this.getCityPortals()) list.push(portal);
       } else {
         if (map.exit) {
@@ -2431,6 +2443,10 @@ import {
       } else if (entity.type === 'building') {
         const resident = RESIDENTS[entity.id];
         if (resident) this.openService(resident.service, resident.name);
+      } else if (entity.type === 'meeting') {
+        this.showDialogue('RENCONTRE', getPairLines(...entity.data).map(([id, text]) => `${RESIDENTS[id].name} — « ${text} »`), () => DOM.canvas.focus());
+      } else if (entity.type === 'city-event') {
+        this.openCityEvent();
       } else if (entity.type === 'gathering') {
         this.listenToCity();
       } else if (entity.type === 'portal') {
@@ -2630,6 +2646,55 @@ import {
       if (DOM.service.classList.contains('hidden')) DOM.canvas.focus(); else DOM.serviceContent.querySelector('button:not(:disabled)')?.focus();
     }
 
+    getRoutine() {
+      return getRoutine(this.state.recruited, this.state.timeMinutes, this.state.companion.district.choices);
+    }
+
+    updateWalkers(dt) {
+      if (this.state.map !== 'city') return;
+      const goals = {};
+      for (const [id, { spot }] of Object.entries(this.getRoutine())) {
+        const { x, y, w, h } = BUILDINGS[RESIDENTS[id].building];
+        goals[id] = spot || { x: x + w / 2, y: y + h + 23 };
+      }
+      stepWalkers(this.walkers ||= {}, goals, this.getObstacles(), dt, this.getAccessibilitySettings().reducedMotion);
+    }
+
+    announceCityEvent() {
+      const event = getCityEvent(this.state);
+      if (event && !event.done && !event.over) this.toast(`${event.live ? 'En ce moment' : `Aujourd’hui, ${event.from} h – ${event.to} h`} : ${event.name}. ${event.text}`, 5200);
+    }
+
+    openCityEvent() {
+      const event = getCityEvent(this.state);
+      if (!event?.open) return;
+      const { partner: p } = this.state;
+      const settle = (message) => {
+        finishEvent(event, this.state); this.checkAchievements(); this.updateHud(); this.saveGame(false); this.toast(message, 4200); DOM.canvas.focus();
+      };
+      const offer = {
+        fete: { pages: ['Des lanternes entre les toits, une table trop longue, et personne ne sait qui a commencé à chanter.', `${p.name} a déjà repéré les plats.`], label: 'Faire la fête · 1 heure', go: () => {
+          this.advanceTime(60);
+          p.hunger = clamp(p.hunger - 25 - event.refuge, 0, 100); p.morale = clamp(p.morale + 14, 0, 100); p.bond = clamp(p.bond + 1.5 + event.refuge * .1, 0, 100);
+          this.startAct('play'); this.partnerCry('joy');
+          settle(`${p.name} s’en souviendra : repas partagé, moral et lien en hausse.`);
+        } },
+        marche: { pages: [`Les étals débordent. Jusqu’à ${event.to} h, le Bazar vend ${15 + event.essor} % moins cher.`, `Lot du jour, unique : ${Object.keys(MARKET_LOT.items).map((id) => ITEMS[id].name).join(', ')}.`], label: `Acheter le lot · ${MARKET_LOT.price} crédits`, go: () => {
+          if (!this.spendCredits(MARKET_LOT.price)) return;
+          for (const [id, count] of Object.entries(MARKET_LOT.items)) this.state.inventory[id] = Math.min(SAVE_VALUE_LIMITS.counter, (this.state.inventory[id] || 0) + count);
+          settle('Lot du jour acheté. Les remises du Bazar durent jusqu’à la fin du marché.');
+        } },
+        alerte: { pages: ['Une silhouette a franchi les portes avec la nuit. Les volets se ferment un à un.', 'Tu peux la repousser. Si tu échoues, les habitants prendront le relais : tu ne perdras rien.'], label: 'Se battre', go: () => {
+          const enemy = this.makeEnemy({ id: 'city_intruder', name: 'RÔDEUR DU SILENCE', style: 'dread', color: '#ff7a8a', level: Math.max(3, p.level) }, { patrolId: null });
+          enemy.cityAlert = true; enemy.credits = 50 + p.level * 10; this.startBattle(enemy);
+        } },
+      }[event.id];
+      this.showDialogue(event.name, offer.pages, null, {
+        choicePrompt: event.text, choices: [{ id: 'go', label: offer.label }, { id: 'later', label: 'Plus tard' }],
+        onChoice: (choice) => { if (choice.id === 'go') offer.go(); else DOM.canvas.focus(); },
+      });
+    }
+
     listenToCity() {
       const lines = getCityConversation(this.state.recruited, this.state.timeMinutes, this.getWeather().id);
       if (!lines) return;
@@ -2657,6 +2722,7 @@ import {
       this.nearestInteractable = null;
       this.updatePrompt(null);
       this.resetMechanics();
+      this.walkers = null;
       const map = MAPS[resolvedTarget];
       const sectorLabel = map.region ? `${map.regionName} · Secteur ${map.sectorIndex}/${map.sectorCount}` : 'Point de reconstruction';
       this.camera = null;
@@ -2664,6 +2730,7 @@ import {
       this.announce(`${map.name}. ${sectorLabel}`);
       const rare = getWanderers(map.id, this.state.timeMinutes).find(({ id }) => this.isPatrolActive(id));
       if (rare) this.enemyCry(rare, 'call');
+      if (resolvedTarget === 'city') this.announceCityEvent();
       if (rare) this.toast(`Présence rare : ${rare.name}. ${rare.text}`, 4600);
       this.saveGame(false);
       if (map.region && !this.state.flags.expeditionTutorialSeen) {
@@ -3257,6 +3324,7 @@ import {
       const currentDay = formatTime(this.state.timeMinutes).day;
       if (currentDay > previousDay) {
         p.ageDays = Math.min(SAVE_VALUE_LIMITS.stat, p.ageDays + currentDay - previousDay);
+        if (this.state.map === 'city') this.announceCityEvent();
         if (p.ageDays === 10) this.toast('Ton partenaire atteint la maturité. Le Cœur peut désormais préparer une renaissance volontaire.', 4200);
         if (p.ageDays >= 20 && p.ageDays - (currentDay - previousDay) < 20) this.toast(`${p.name} entre dans son crépuscule. Il se fatigue plus vite, mais une renaissance transmettrait davantage.`, 5200);
       }
@@ -3271,6 +3339,8 @@ import {
       this.dialogueQueue = normalized.filter(Boolean).map(String);
       this.dialogueCallback = callback;
       this.dialogueOptions = options;
+      this.evolution = options.evolution || null;
+      document.body.classList.toggle('in-cinema', Boolean(this.evolution));
       DOM.dialogueSpeaker.textContent = speaker || 'INCONNU';
       DOM.dialogueChoices.innerHTML = '';
       DOM.dialogueSkip.disabled = false;
@@ -3287,6 +3357,15 @@ import {
         return;
       }
       DOM.dialogueText.textContent = this.dialogueQueue[0];
+      if (this.evolution && this.evolution.reveal === null && this.dialogueQueue.length === 1) {
+        this.evolution.reveal = 0; this.flash = .8; this.audio.play('evolution'); this.partnerCry('joy');
+      }
+    }
+
+    /** À appeler juste après applyEvolution : la scène suit les pages du dialogue. */
+    getEvolutionScene(target) {
+      const actor = (id) => ({ id, name: FORMS[id].name, style: FORMS[id].style, color: FORMS[id].color, stage: FORMS[id].stage });
+      return { from: actor(this.evolvedFrom), to: actor(target), time: 0, reveal: null };
     }
 
     advanceDialogue() {
@@ -3317,6 +3396,7 @@ import {
       const callback = this.dialogueCallback;
       this.dialogueCallback = null;
       this.dialogueOptions = {};
+      this.evolution = null; document.body.classList.remove('in-cinema');
       if (typeof callback === 'function') callback();
       else this.restoreFocus();
     }
@@ -3813,6 +3893,7 @@ import {
         ['Projets', state.cityProjects.length, Object.keys(CITY_PROJECTS).length],
         ['Promesses', state.companion.quests.done.length, QUEST_IDS.length],
         ['Quartiers', Object.keys(state.companion.district.choices).length, QUEST_IDS.length],
+        ['Événements de cité', state.companion.district.events.seen.length, EVENT_IDS.length],
         ['Coupes', Object.keys(ARENA_CUPS).filter((id) => state.arenaCups.completed[id]).length, Object.keys(ARENA_CUPS).length],
         ['Formes', state.partner.evolutions.filter((id) => !hasOwn(SECRET_FORMS, id)).length, Object.keys(FORMS).length - SECRET_FORM_IDS.length],
         ['Formes secrètes', state.partner.evolutions.filter((id) => hasOwn(SECRET_FORMS, id)).length, SECRET_FORM_IDS.length],
@@ -4208,8 +4289,8 @@ import {
       } else if (type === 'shop') {
         const shopItems = ['ration', 'medgel', 'ether', 'stimulant', 'incense', 'bivouac'];
         for (const id of shopItems) {
-          const item = ITEMS[id];
-          html += this.serviceButton(`buy:${id}`, item.name, item.description, `${item.price} CRÉDITS`, this.state.credits < item.price);
+          const item = ITEMS[id]; const price = getPrice(item.price, getCityEvent(this.state));
+          html += this.serviceButton(`buy:${id}`, item.name, item.description, `${price} CRÉDITS${price < item.price ? ' · MARCHÉ' : ''}`, this.state.credits < price);
         }
         html += this.serviceButton('sell-spore', 'Vendre une spore', 'Coiljack la revend à la Bio-Ruche.', '+12 CRÉDITS', (this.state.inventory.spore || 0) <= 0);
         html += this.serviceButton('sell-scrap', 'Vendre un alliage', 'Utile à la forge, mais toujours monnayable.', '+16 CRÉDITS', (this.state.inventory.scrap || 0) <= 0);
@@ -4293,8 +4374,9 @@ import {
       const entries = QUEST_IDS.map((id) => ({ id, ...getQuestStatus(id, this.state) })).filter(({ status }) => status !== 'absent');
       const labels = { available: 'À ÉCOUTER EN CITÉ', active: 'EN COURS', ready: 'À RENDRE EN CITÉ', done: 'TENUE' };
       const cards = entries.map(({ id, status, have, total }) => `<article class="data-card"><h3>${RESIDENT_QUESTS[id].title}</h3><p>${RESIDENTS[id].name}${status === 'available' ? '' : ` · ${RESIDENT_QUESTS[id].goal.text}`}</p><span class="badge ${status === 'done' ? 'ok' : ''}">${labels[status]}${status === 'active' ? ` ${have}/${total}` : ''}</span>${this.renderWishBadge(id)}</article>`).join('');
-      const { refuge, essor } = getDistrictBalance(this.state);
-      return `<section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${refuge + essor ? `<p>Quartiers choisis : ${refuge} refuge(s), ${essor} essor(s) sur ${QUEST_IDS.length}. Refuge : +${(refuge * .25).toFixed(2).replace('.', ',')} lien et −${refuge} faim par nuit au Cœur. Essor : +${essor} % de crédits par victoire.</p>` : ''}${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+      const { refuge, essor } = getDistrictBalance(this.state); const event = getCityEvent(this.state); const days = 3 - (formatTime(this.state.timeMinutes).day % 3);
+      const agenda = this.state.recruited.length < 3 ? 'Trois habitants suffiront pour que la ville ait son calendrier.' : event ? `Aujourd’hui : ${event.name}, ${event.from} h – ${event.to} h${event.done ? ' · vécu' : event.over ? ' · terminé' : ''}. ${event.text}` : `Prochain événement dans ${days} jour${days > 1 ? 's' : ''}.`;
+      return `<section class="expedition-journal" aria-label="Calendrier de la cité"><h3>CALENDRIER DE LA CITÉ</h3><p>${agenda}</p></section><section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${refuge + essor ? `<p>Quartiers choisis : ${refuge} refuge(s), ${essor} essor(s) sur ${QUEST_IDS.length}. Refuge : +${(refuge * .25).toFixed(2).replace('.', ',')} lien et −${refuge} faim par nuit au Cœur. Essor : +${essor} % de crédits par victoire.</p>` : ''}${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
     }
 
     renderWishBadge(id) {
@@ -4481,7 +4563,7 @@ import {
       } else if (action === 'care-balance') {
         if (this.consumeItem('incense', 1)) { p.hunger = clamp(p.hunger - 20, 0, 100); p.fatigue = clamp(p.fatigue - 20, 0, 100); p.bond = clamp(p.bond + 5, 0, 100); this.audio.play('heal'); }
       } else if (action.startsWith('buy:')) {
-        const id = action.split(':')[1]; const item = ITEMS[id]; if (item && this.spendCredits(item.price)) { this.state.inventory[id] = (this.state.inventory[id] || 0) + 1; this.toast(`${item.name} acheté.`); }
+        const id = action.split(':')[1]; const item = ITEMS[id]; if (item && this.spendCredits(getPrice(item.price, getCityEvent(this.state)))) { this.state.inventory[id] = (this.state.inventory[id] || 0) + 1; this.toast(`${item.name} acheté.`); }
       } else if (action === 'sell-spore') {
         if (this.consumeItem('spore', 1)) { this.state.credits += 12; this.toast('+12 crédits.'); }
       } else if (action === 'sell-scrap') {
@@ -5102,6 +5184,7 @@ import {
         return;
       }
       const p = this.state.partner; const { companion } = this.state;
+      const foughtAt = this.state.timeMinutes;
       const learned = this.noteTechnique(enemy.style, enemy.boss ? 2 : 1) || this.battle.learned;
       if (companion.life.moment !== 'defiance') companion.life.moment = 'triumph';
       DOM.battleUi.classList.add('hidden');
@@ -5144,6 +5227,8 @@ import {
         this.state.arenaEliteRewardClaimed = true;
       }
       if (enemy.arena) this.state.arenaWins += 1;
+      const alert = enemy.cityAlert && getCityEvent({ ...this.state, timeMinutes: foughtAt });
+      if (alert) finishEvent(alert, this.state);
       const trophy = enemy.rift ? getRiftTrophy(enemy.rift) : null;
       if (enemy.rift) {
         companion.rift.best = Math.max(companion.rift.best, enemy.rift);
@@ -5225,7 +5310,7 @@ import {
         this.showDialogue('ÉVOLUTION DU LIEN', [
           `${p.name} dépasse les limites de son ancien corps. Les soins, les ordres et les combats vécus ensemble choisissent sa nouvelle forme.`,
           `${p.name} devient ${form.name}. Nouvelle technique : ${form.technique}.`,
-        ], afterProgress);
+        ], afterProgress, { evolution: this.getEvolutionScene(progress.evolution) });
       } else if (progress.levels.length) {
         this.showDialogue('PROGRESSION', [`${p.name} atteint le niveau ${p.level}. Ses statistiques et ses réserves augmentent.`], afterProgress);
       } else afterProgress();
@@ -5242,6 +5327,13 @@ import {
       document.body.classList.remove('in-battle');
       this.battle = null;
       const p = this.state.partner;
+      if (enemy.cityAlert) {
+        const alert = getCityEvent(this.state);
+        if (alert) finishEvent(alert, this.state);
+        p.hp = p.maxHp; this.checkAchievements(); this.updateHud(); this.saveGame(false);
+        this.showDialogue('LES VOLETS SE ROUVRENT', [`Les habitants sortent d’un seul pas. ${enemy.name} recule, puis s’efface. ${p.name} reprend son souffle : rien n’est perdu, et personne n’était seul.`]);
+        return;
+      }
       const lost = arena ? 0 : Math.floor(this.state.credits * this.getDifficulty().defeatLoss);
       this.state.credits -= lost;
       p.hp = p.maxHp;
@@ -5300,9 +5392,9 @@ import {
       if (showDialogue) {
         const evolved = FORMS[target];
         this.showDialogue('ÉVOLUTION DU LIEN', [
-          secret ? `${p.name} quitte les quatre voies et devient ${evolved.name}.` : `${p.name} devient ${evolved.name} par la ${decision.pathName.toLowerCase()}.`,
-          `Nouvelle technique : ${evolved.technique}. La stabilité des soins était de ${Math.round(decision.care.stability)} %.`,
-        ]);
+          secret ? `${p.name} quitte les quatre voies. Personne n’a encore de mot pour ce qui vient.` : `${p.name} s’engage sur la ${decision.pathName.toLowerCase()}.`,
+          `${p.name} devient ${evolved.name}. Nouvelle technique : ${evolved.technique}. La stabilité des soins était de ${Math.round(decision.care.stability)} %.`,
+        ], null, { evolution: this.getEvolutionScene(target) });
       }
       return target;
     }
@@ -5311,7 +5403,7 @@ import {
       const p = this.state.partner;
       const form = FORMS[target];
       if (!form || p.formId === target) return;
-      p.formId = target;
+      this.evolvedFrom = p.formId; p.formId = target;
       if (!p.evolutions.includes(target)) p.evolutions.push(target);
       const stageBonus = form.stage === 2 ? 1 : 2;
       shiftWeight(p, getIdealWeight(form.stage) - getIdealWeight(form.stage - 1));
@@ -5323,7 +5415,7 @@ import {
       if (['riftclaw', 'dreadmaw'].includes(target)) { p.power += 5 * stageBonus; p.speed += 3 * stageBonus; }
       if (['nexusfox', 'sovereign'].includes(target)) { p.bond = clamp(p.bond + 5, 0, 100); p.power += 2 * stageBonus; p.spirit += 2 * stageBonus; p.speed += 2 * stageBonus; }
       for (const [stat, amount] of Object.entries(SECRET_FORMS[target]?.gift || {})) p[stat] += amount;
-      this.audio.play('evolution'); this.partnerCry('joy'); this.flash = 1; this.spawnParticles(480, 270, form.color, 55, 180);
+      this.spawnParticles(480, 270, form.color, 55, 180);
       this.updateHud();
       this.checkAchievements();
     }
@@ -5476,6 +5568,8 @@ import {
       const lights = [{ x: this.state.player.x, y: this.state.player.y - 6, radius: 150, color: '#a9dcff', power: .12 + night * .5 }];
       const add = (x, y, radius, color, power = 1, z = 26) => lights.push({ x, y, radius, color, power, z });
       if (map.id === 'city') {
+        const event = getCityEvent(this.state);
+        if (event?.live && !(event.id === 'alerte' && event.done)) add(EVENT_SPOT.x, EVENT_SPOT.y, 210, event.color, event.id === 'alerte' ? .8 + Math.sin(this.elapsed * 2) * .3 : .9);
         add(480, 262, 300, '#8de7ff', .8 + this.getCityRank().level * .12, 40);
         for (const portal of this.getCityPortals()) if (portal.unlocked) add(portal.x, portal.y, 150, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', 1.1);
         for (const site of this.getBuildingSites()) if (site.built) add(site.x + site.w / 2, site.y + site.h + 12, 125, '#ffc27a', .15 + night * .9, 18);
@@ -5643,6 +5737,7 @@ import {
       if (!this.gpu && this.mode !== 'world' && this.mode !== 'ending') this.renderParticles();
       ctx.restore();
 
+      if (this.evolution) drawEvolution(uiCtx, this.evolution, this.viewWindow.x + this.viewWindow.w / 2, this.getAccessibilitySettings().reducedMotion);
       if (this.flash > 0) {
         ctx.fillStyle = `rgba(225,245,255,${this.flash * .55})`;
         ctx.fillRect(0, 0, W, H);
@@ -5721,14 +5816,20 @@ import {
         drawables.push({ y: 20, foot: null, draw: () => this.drawCityProjectEffects() });
         drawables.push({ y: 300, foot: 318, draw: () => this.drawCore() });
         for (const portal of this.getCityPortals()) drawables.push({ y: portal.y, foot: portal.y + 44, draw: () => this.drawPortal(portal.x, portal.y, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', portal.unlocked, portal.target) });
-        this.state.recruited.forEach((residentId, index) => {
+        const routine = this.getRoutine(); this.updateWalkers(0);
+        this.drawCityEvent(drawables);
+        this.state.recruited.forEach((residentId) => {
           const resident = RESIDENTS[residentId];
           const building = resident && BUILDINGS[resident.building];
           if (!resident || !building) return;
           drawables.push({ y: building.y + building.h, foot: null, draw: () => this.drawBuilding(building, resident) });
-          const spot = getGatheringSpot(index, this.state.timeMinutes, this.state.recruited.length)
-            || { x: building.x + building.w / 2, y: building.y + building.h + 23 };
-          drawables.push({ y: spot.y, draw: () => drawCreature(ctx, spot.x, spot.y, .43, resident.style, resident.color, spot.x > 480 ? -1 : 1, 1, this.elapsed) });
+          const walker = this.walkers[residentId]; const { act, spot, partner } = routine[residentId]; const settled = !walker.route.length;
+          if (act === 'sleep' && settled) { drawables.push({ y: walker.y, foot: null, draw: () => drawSnooze(uiCtx, walker.x, walker.y + 12, this.elapsed) }); return; }
+          const facing = settled && partner ? Math.sign(routine[partner].spot.x - spot.x) : walker.facing;
+          drawables.push({ y: walker.y, draw: () => {
+            drawCreature(ctx, walker.x, walker.y, .43, resident.style, resident.color, facing, 1, this.elapsed, { walk: walker.walk });
+            if (settled && partner && !this.mirrorPass && Math.floor(this.elapsed / 2.4) % 2 === Number(residentId < partner)) this.drawChatter(walker.x, walker.y - 30);
+          } });
         });
       } else {
         if (map.exit) this.drawExit(map.exit, map.accent);
@@ -6413,6 +6514,42 @@ import {
       ctx.fillStyle = '#dffbff'; ctx.beginPath(); ctx.arc(0, -5, 7 + Math.sin(this.elapsed * 3) * 1.3, 0, TAU); ctx.fill();
       ctx.restore();
       this.drawEntityLabel(x, y - 78, 'CŒUR DE NOX ARCA', `ÉCHO ${score} · RANG ${rank}`);
+    }
+
+    drawChatter(x, y) {
+      uiCtx.save(); uiCtx.fillStyle = 'rgba(240,248,255,.94)'; uiCtx.beginPath(); uiCtx.ellipse(x, y, 12, 7.5, 0, 0, TAU); uiCtx.fill();
+      uiCtx.beginPath(); uiCtx.moveTo(x - 4, y + 6); uiCtx.lineTo(x, y + 12); uiCtx.lineTo(x + 4, y + 6); uiCtx.fill(); uiCtx.fillStyle = '#28344f';
+      for (let i = -1; i <= 1; i += 1) { uiCtx.beginPath(); uiCtx.arc(x + i * 5, y + Math.sin(this.elapsed * 7 + i) * 1.4, 1.7, 0, TAU); uiCtx.fill(); }
+      uiCtx.restore();
+    }
+
+    drawCityEvent(drawables) {
+      const event = getCityEvent(this.state);
+      if (!event?.live) return;
+      const { x, y } = EVENT_SPOT; const t = this.elapsed; const prop = (name, px, py, color) => drawables.push({ y: py, foot: py, draw: () => drawProp(ctx, name, px, py, color, t) });
+      const label = () => { if (event.open) this.drawEntityLabel(x, y - 46, event.name, `Jusqu’à ${event.to} h`); };
+      if (event.id === 'alerte') {
+        if (event.done) return;
+        prop('bell', x - 46, y + 10, event.color);
+        drawables.push({ y, draw: () => {
+          for (let i = 0; i < 3; i += 1) { const k = (t * .35 + i / 3) % 1; ctx.strokeStyle = hexToRgba(event.color, .5 * (1 - k)); ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y + 18, 20 + k * 70, 7 + k * 24, 0, 0, TAU); ctx.stroke(); }
+          drawCreature(ctx, x, y, .72, 'dread', event.color, -1, 2, t, { mark: true }); label();
+        } });
+        return;
+      }
+      if (event.id === 'marche') { prop('stall', x - 44, y + 4, '#ff9a72'); prop('stall', x + 44, y + 4, '#8dffd2'); prop('crates', x, y + 14, event.color); } else { prop('brazier', x, y + 8, event.color); prop('bench', x - 48, y + 10, event.color); prop('bench', x + 48, y + 10, event.color); }
+      drawables.push({ y: 560, foot: null, draw: () => {
+        if (this.mirrorPass) return;
+        const tones = event.id === 'fete' ? ['#ffc27a', '#ff93c5', '#fff1cf'] : ['#8dffd2', '#fff1cf', '#ff9a72'];
+        for (const [ax, ay, bx, by] of [[272, 150, 420, 236], [540, 236, 715, 128], [255, 306, 330, 400], [635, 400, 730, 306]]) {
+          uiCtx.strokeStyle = 'rgba(20,24,40,.75)'; uiCtx.lineWidth = 1.4; uiCtx.beginPath(); uiCtx.moveTo(ax, ay); uiCtx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + 34, bx, by); uiCtx.stroke();
+          for (let i = 1; i < 6; i += 1) {
+            const k = i / 6; const px = lerp(ax, bx, k); const py = lerp(ay, by, k) + 68 * k * (1 - k) + 6 + Math.sin(t * 1.6 + i) * .8; uiCtx.fillStyle = tones[i % 3];
+            if (event.id === 'fete') { uiCtx.save(); uiCtx.shadowColor = tones[i % 3]; uiCtx.shadowBlur = 12; uiCtx.beginPath(); uiCtx.ellipse(px, py, 4.6, 6, 0, 0, TAU); uiCtx.fill(); uiCtx.restore(); } else { uiCtx.beginPath(); uiCtx.moveTo(px - 5, py - 6); uiCtx.lineTo(px + 5, py - 6); uiCtx.lineTo(px, py + 5); uiCtx.fill(); }
+          }
+        }
+        label();
+      } });
     }
 
     drawBuilding(building, resident) {

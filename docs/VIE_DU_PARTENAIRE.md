@@ -46,6 +46,24 @@ Le partenaire mange dans son assiette, dort (sous la tente en expédition), boud
 
 `src/score.js` contient la partition : un thème par lieu, une version nocturne, et trois musiques de combat (affrontement, Gardien, Architecte) dans la tonalité du lieu. La cité gagne des instruments au 4e, au 8e et au 12e habitant. Le réglage Musique du menu s'applique.
 
+## Journée des habitants
+
+Chaque habitant a son lever et son coucher. Il tient son service, rencontre un voisin à 10 h, 12 h et 16 h (les deux se parlent, on peut les écouter), rejoint la place le soir, puis dort. Un quartier « essor » travaille jusqu'à 20 h ; les autres veillent dès 18 h. Les services restent ouverts jour et nuit. Tout découle de l'heure (`src/city-routine.js`), rien n'est sauvegardé.
+
+## Événements de cité
+
+Tous les trois jours, dès trois habitants, le Journal annonce un événement (`src/city-events.js`). Une ville plus « refuge » fait la fête, une ville plus « essor » tient marché, une ville équilibrée alterne. Le troisième événement est toujours une alerte.
+
+| Événement | Heures | Effet |
+|---|---|---|
+| Fête des Lanternes | 17 h – 24 h | une heure ; faim −25, moral +14, lien +1,5, davantage avec les refuges |
+| Grand Marché | 8 h – 18 h | Bazar de −15 à −27 % selon l'essor, un lot du jour à 45 crédits |
+| Alerte aux portes | 19 h – 24 h | un combat ; la défaite ne coûte rien |
+
+## Cinématique d'évolution
+
+La première page du dialogue montre le cocon, la seconde révèle la forme. Chaque forme secrète a sa mise en scène : rayons, marée, floraison, éclipse. La forme est déjà acquise et enregistrée ; la réduction des mouvements affiche une image fixe.
+
 ## Voix
 
 Quinze timbres, un par famille, déclinés par le nom de chaque espèce : appel, joie, douleur, tristesse et chute. Tout est synthétisé par `src/creature-voice.js`, sans fichier sonore, et suit le volume des effets. Le Codex permet de réécouter les espèces vaincues.
@@ -68,4 +86,4 @@ Quinze timbres, un par famille, déclinés par le nom de chaque espèce : appel,
 
 ## Données
 
-Tout tient dans une seule clé de sauvegarde, `companion`, à schéma fermé (`src/companion-life.js`). Les parties antérieures la reçoivent vide. La mise de la Faille est recalculée depuis le palier au chargement. `tests/companion.test.mjs`, `tests/partner-growth.test.mjs` et `tests/living-city.test.mjs` couvrent règles, accès, sauvegarde, interruption et dessin des menus.
+Tout tient dans une seule clé de sauvegarde, `companion`, à schéma fermé (`src/companion-life.js`). Les parties antérieures la reçoivent vide. La mise de la Faille est recalculée depuis le palier au chargement. `tests/companion.test.mjs`, `tests/partner-growth.test.mjs`, `tests/living-city.test.mjs` et `tests/city-days.test.mjs` couvrent règles, accès, sauvegarde, interruption et dessin des menus.

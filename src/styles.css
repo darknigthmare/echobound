@@ -508,3 +508,5 @@ body:has(#trial:not(.hidden)) #toast { visibility: hidden; }
   .objective-panel:has(#guide-text:not(.hidden)) small { display: none; }
   .objective-panel:has(#guide-text:not(.hidden)) span { display: block; font-size: .6rem; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
 }
+
+body.in-cinema :is(#hud, #prompt, #toast, #touch-controls, #battle-ui) { visibility: hidden; }

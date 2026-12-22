@@ -60,6 +60,13 @@ function brush(ctx, color, t) {
   };
 }
 
+/** Pose un objet seul, pour les événements de la cité. */
+export function drawProp(ctx, prop, x, y, color, t) {
+  ctx.save(); ctx.translate(x, y); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.fillStyle = 'rgba(4,7,14,.34)'; ctx.beginPath(); ctx.ellipse(0, 1, 23, 6, 0, 0, TAU); ctx.fill();
+  PROPS[prop](brush(ctx, color, t)); ctx.restore();
+}
+
 /** `side` habille la façade : lierre fleuri pour un refuge, fanions pour l'essor. */
 export function drawDistrict(ctx, { x, y, w, h, color, decor = { x: x + w + 6, y: y + h + 13 } }, side, prop, t) {
   ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';

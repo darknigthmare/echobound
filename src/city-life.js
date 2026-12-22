@@ -70,6 +70,17 @@ export function getWelcome(newcomerId, recruited = []) {
   return { speakerId, text: WELCOMES[speakerId] };
 }
 
+/** Couples qui ont quelque chose à se dire, sans jamais convoquer deux fois la même personne. */
+export function getPairs(present, turn) {
+  const free = new Set(present); const pairs = [];
+  CONVERSATIONS.forEach((_, index) => {
+    const { ids } = CONVERSATIONS[(index + turn) % CONVERSATIONS.length];
+    if (ids.every((id) => free.has(id))) { ids.forEach((id) => free.delete(id)); pairs.push(ids); }
+  });
+  return pairs;
+}
+export const getPairLines = (a, b) => CONVERSATIONS.find(({ ids }) => ids.includes(a) && ids.includes(b))?.lines || null;
+
 /** Conversation audible sur la place ; elle change avec les heures, les présents et le ciel. */
 export function getCityConversation(recruited = [], minutes = 0, weatherId = 'clear') {
   const present = new Set(recruited);
