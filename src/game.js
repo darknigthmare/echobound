@@ -32,8 +32,26 @@ import {
   CYCLE_LAWS,
   createNextCyclePlan,
   evaluateEvolution,
+  getEvolutionGuide,
   getCycleScaling,
 } from './progression-rules.js';
+import {
+  advancePartnerCare,
+  describePartnerNeeds,
+  normalizeCareState,
+  reconcileCareState,
+} from './partner-care.js';
+import {
+  ARENA_CUPS,
+  abandonArenaCup,
+  applyArenaCupOpponent,
+  getArenaCupOpponent,
+  getCupAvailability,
+  isArenaCupState,
+  normalizeArenaCupState,
+  recordArenaCupWin,
+  startArenaCup,
+} from './arena-cups.js';
 import {
   AudioDirector,
   emitAmbientTone,
@@ -634,7 +652,7 @@ import {
     'lastSleepDay', 'dailyClinicDay', 'expeditionReadyAt', 'expeditionActive',
     'forgeLevel', 'trainingLevel', 'arenaWins', 'arenaEliteRewardClaimed', 'journalSeen', 'finalBossDefeated',
     'newCycleBonus', 'cycleCount', 'cycleModifier', 'cycleAnomalies', 'cycleEchoes',
-    'cityProjects', 'achievements', 'contract',
+    'cityProjects', 'achievements', 'contract', 'partnerCare', 'arenaCups',
   ]);
 
   const REGION_UNLOCKS = [
@@ -735,6 +753,8 @@ import {
         rebirths: 0,
         evolutions: [starter.formId],
       },
+      partnerCare: normalizeCareState(),
+      arenaCups: normalizeArenaCupState(),
       credits: 90,
       inventory: { ration: 3, medgel: 2, ether: 1, stimulant: 0, spore: 0, scrap: 0, incense: 0, coreSeed: 0 },
       recruited: [],
@@ -1324,6 +1344,7 @@ import {
         this.renderMenu();
       });
       DOM.menuContent.addEventListener('click', (event) => this.handleMenuClick(event));
+      DOM.needText.addEventListener('click', () => this.openPartnerCare());
       DOM.saveFileInput?.addEventListener('change', async () => {
         const file = DOM.saveFileInput.files?.[0];
         DOM.saveFileInput.value = '';
@@ -1518,6 +1539,8 @@ import {
         && rootNumbers.every((key) => finite(candidate[key], 0, key === 'createdAt' || key === 'savedAt' ? Number.MAX_SAFE_INTEGER : SAVE_VALUE_LIMITS.counter))
         && typeof candidate.expeditionActive === 'boolean'
         && typeof candidate.arenaEliteRewardClaimed === 'boolean'
+        && JSON.stringify(candidate.partnerCare) === JSON.stringify(normalizeCareState(candidate.partnerCare))
+        && isArenaCupState(candidate.arenaCups)
         && typeof candidate.finalBossDefeated === 'boolean'
         && Object.values(candidate.settings).every((value) => typeof value === 'boolean')
         && numericRecord(candidate.inventory)
@@ -1665,6 +1688,8 @@ import {
           rebirths: boundedInteger(sourcePartner.rebirths, base.partner.rebirths, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
           evolutions: uniqueKnown(sourcePartner.evolutions, (formId) => typeof formId === 'string' && hasOwn(FORMS, formId), Object.keys(FORMS).length),
         },
+        partnerCare: reconcileCareState(sourcePartner, normalizeCareState(parsed.partnerCare)),
+        arenaCups: normalizeArenaCupState(parsed.arenaCups),
         credits: boundedInteger(parsed.credits, base.credits, { min: 0, max: SAVE_VALUE_LIMITS.counter }),
         inventory,
         recruited,
@@ -1707,6 +1732,9 @@ import {
         contract: null,
       };
       const proposedX = Number(sourcePlayer.x);
+      // Old saves start with no pending requests; imported metadata cannot unlock a missing arena.
+      merged.partnerCare = reconcileCareState(merged.partner, merged.partnerCare);
+      if (!recruited.includes('skarn')) merged.arenaCups = abandonArenaCup(merged.arenaCups);
       const proposedY = Number(sourcePlayer.y);
       const safeX = merged.player.x;
       const safeY = merged.player.y;
@@ -1834,6 +1862,7 @@ import {
     saveGame(showToast = true) {
       // Pendant un combat, le disque conserve le checkpoint monde antérieur aux dépenses/dégâts.
       if (!this.state || this.mode === 'battle') return false;
+      this.reconcilePartnerCare();
       try {
         this.state.version = VERSION;
         this.state.savedAt = Date.now();
@@ -2567,7 +2596,7 @@ import {
       p.mp = clamp(p.mp + p.maxMp * Number(rest.mpRatio || 0) * sanctuaryMultiplier, 0, p.maxMp);
       p.fatigue = clamp(p.fatigue + Number(rest.fatigue || 0) * sanctuaryMultiplier, 0, 100);
       this.state.sanctuaryVisits[sanctuary.id] = visit;
-      this.advanceTime(35);
+      this.advanceTime(35, false, { resting: true });
       this.audio.play('heal');
       this.spawnParticles(sanctuary.x, sanctuary.y, MAPS[this.state.map]?.accent || '#8de7ff', 26, 75);
       this.toast('Le sanctuaire restaure votre duo. Il ne répondra plus avant une nouvelle visite.', 3900);
@@ -2892,21 +2921,33 @@ import {
       ]);
     }
 
-    advanceTime(minutes, walking = false) {
-      if (!this.state || minutes <= 0) return;
+    advanceTime(minutes, walking = false, options = {}) {
+      if (!this.state || !Number.isFinite(minutes) || minutes <= 0) return;
+      minutes = Math.min(minutes, SAVE_VALUE_LIMITS.counter - this.state.timeMinutes);
+      if (minutes <= 0) return;
       const previousDay = formatTime(this.state.timeMinutes).day;
       this.state.timeMinutes += minutes;
       const p = this.state.partner;
       const needFactor = (this.hasCityProject('sanctuary') ? .8 : 1) * getCycleScaling(this.state).needRateMultiplier;
-      p.hunger = clamp(p.hunger + minutes * (walking ? .032 : .019) * needFactor, 0, 100);
-      p.fatigue = clamp(p.fatigue + minutes * (walking ? .021 : .012) * needFactor, 0, 100);
-      if (p.hunger > 82) p.morale = clamp(p.morale - minutes * .02, 0, 100);
-      if (p.fatigue > 88) p.discipline = clamp(p.discipline - minutes * .007, 0, 100);
+      const care = advancePartnerCare(p, this.state.partnerCare, minutes, {
+        walking,
+        needRateMultiplier: needFactor,
+        resting: options.resting === true,
+      });
+      Object.assign(p, care.partner);
+      this.state.partnerCare = care.careState;
+      if (care.events.length) {
+        this.toast('Un besoin est resté urgent trop longtemps. Nourris ou repose ton partenaire pour apaiser cet épisode.', 5200);
+      }
       const currentDay = formatTime(this.state.timeMinutes).day;
       if (currentDay > previousDay) {
-        p.ageDays += currentDay - previousDay;
+        p.ageDays = Math.min(SAVE_VALUE_LIMITS.stat, p.ageDays + currentDay - previousDay);
         if (p.ageDays === 10) this.toast('Ton partenaire atteint la maturité. Le Cœur peut désormais préparer une renaissance volontaire.', 4200);
       }
+    }
+
+    reconcilePartnerCare() {
+      if (this.state) this.state.partnerCare = reconcileCareState(this.state.partner, this.state.partnerCare);
     }
 
     showDialogue(speaker, pages, callback = null, options = {}) {
@@ -3025,6 +3066,21 @@ import {
       }
     }
 
+    openPartnerCare() {
+      if (!this.state || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
+      this.lastFocusedElement = DOM.needText;
+      this.serviceType = null;
+      DOM.service.classList.add('hidden');
+      this.menuTab = 'partner';
+      DOM.menuTabs.querySelectorAll('button').forEach((button) => button.classList.toggle('active', button.dataset.tab === 'partner'));
+      DOM.menu.classList.remove('hidden');
+      this.renderPartnerMenu();
+      this.audio.play('ui');
+      requestAnimationFrame(() => (DOM.menuContent.querySelector('[data-menu-action="use-item"]:not(:disabled)')
+        || DOM.menuContent.querySelector('button:not(:disabled)')
+        || DOM.menuTabs.querySelector('.active'))?.focus());
+    }
+
     toast(message, duration = 2600) {
       DOM.toast.textContent = message;
       DOM.toast.classList.remove('hidden');
@@ -3037,18 +3093,18 @@ import {
       const p = this.state.partner;
       const form = FORMS[p.formId] || FORMS.mote_feral;
       const cityRank = this.getCityRank();
-      let need = 'Stable';
-      if (p.hunger >= 80) need = 'Très affamé';
-      else if (p.hunger >= 55) need = 'Affamé';
-      else if (p.fatigue >= 82) need = 'Épuisé';
-      else if (p.fatigue >= 58) need = 'Fatigué';
-      else if (p.morale >= 82) need = 'Inspiré';
+      const needs = describePartnerNeeds(p, this.state.partnerCare);
+      const activeNeeds = needs.filter((entry) => entry.severity !== 'stable');
+      const need = activeNeeds.length
+        ? activeNeeds.map((entry) => entry.id === 'hunger' ? 'Faim' : 'Fatigue').join(' + ') + ' · soins'
+        : (p.morale >= 82 ? 'Inspiré · soins' : 'Stable · soins');
+      const needSeverity = activeNeeds[0]?.severity || 'stable';
       const mapName = MAPS[this.state.map]?.name || 'NOX ARCA';
       const clock = formatTime(this.state.timeMinutes).label;
       const objective = this.getObjective();
       const signature = [
-        p.name, p.formId, Math.ceil(p.hp), p.maxHp, Math.ceil(p.mp), p.maxMp,
-        p.level, Math.round(p.bond), need, mapName, clock, this.getCityScore(), cityRank.level, objective,
+        this.mode, p.name, p.formId, Math.ceil(p.hp), p.maxHp, Math.ceil(p.mp), p.maxMp,
+        p.level, Math.round(p.bond), need, needSeverity, Math.round(p.hunger), Math.round(p.fatigue), mapName, clock, this.getCityScore(), cityRank.level, objective,
       ].join('|');
       if (signature === this.lastHudSignature) return;
       this.lastHudSignature = signature;
@@ -3061,6 +3117,9 @@ import {
       DOM.levelText.textContent = `Niv. ${p.level}`;
       DOM.bondText.textContent = `Lien ${Math.round(p.bond)}`;
       DOM.needText.textContent = need;
+      DOM.needText.dataset.severity = needSeverity;
+      DOM.needText.disabled = this.mode !== 'world';
+      DOM.needText.setAttribute('aria-label', `Faim ${Math.round(p.hunger)} sur 100, fatigue ${Math.round(p.fatigue)} sur 100. Ouvrir les soins du partenaire.`);
       DOM.mapName.textContent = mapName;
       DOM.clockText.textContent = clock;
       DOM.cityText.textContent = `Cité ${this.getCityScore()} · Rang ${cityRank.level}`;
@@ -3155,7 +3214,60 @@ import {
             <p>Le jeu n’utilise pas une simple expérience : les entraînements, le lien, la discipline, la faim et la fatigue influencent aussi la forme obtenue.</p>
           </article>
         </div>
+        ${this.renderPartnerCare()}
+        ${this.renderEvolutionGuide()}
       `;
+    }
+
+    renderPartnerCare() {
+      const p = this.state.partner;
+      const needs = describePartnerNeeds(p, this.state.partnerCare);
+      const meters = needs.map((need) => {
+        const remaining = need.graceRemainingMinutes;
+        const status = need.severity === 'neglected'
+          ? 'Une erreur a été comptée pour cet épisode. Le besoin attend encore un soin.'
+          : remaining !== null && need.severity === 'critical'
+            ? `${Math.ceil(remaining)} min de jeu avant une erreur de soin.`
+            : need.severity === 'warning'
+              ? 'Prépare un soin avant que ce besoin devienne urgent.'
+              : 'Besoin apaisé.';
+        return `<article class="data-card need-card" data-severity="${need.severity}">
+          <div class="stat-row"><h3>${need.id === 'hunger' ? 'FAIM' : 'FATIGUE'}</h3><b>${Math.round(need.value)} / 100</b></div>
+          <meter min="0" max="100" low="${need.id === 'hunger' ? 55 : 58}" high="${need.id === 'hunger' ? 80 : 82}" optimum="0" value="${need.value}" aria-label="${need.id === 'hunger' ? 'Faim' : 'Fatigue'}"></meter>
+          <p>${escapeHtml(status)}</p><p>${escapeHtml(need.actionHint)}</p>
+        </article>`;
+      }).join('');
+      return `<section class="partner-guide" aria-labelledby="partner-care-heading">
+        <h3 id="partner-care-heading">PRENDRE SOIN DU LIEN</h3>
+        <p>Une demande urgente laisse 90 minutes de jeu pour réagir. Une seule erreur par besoin et par épisode. Voyages, combats et entraînements avancent le temps ; consulter les menus, mettre en pause, dormir et fermer le jeu n’écoulent pas ce délai.</p>
+        <div class="menu-grid">${meters}</div>
+        <div class="care-actions">
+          <button data-menu-action="use-item" data-item="ration" ${(this.state.inventory.ration || 0) <= 0 || p.hunger <= 0 ? 'disabled' : ''}>Nourrir · ${this.state.inventory.ration || 0} ration(s)<small>−35 faim · +4 moral</small></button>
+          <button data-menu-action="use-item" data-item="stimulant" ${(this.state.inventory.stimulant || 0) <= 0 || p.fatigue <= 0 ? 'disabled' : ''}>Stimulant · ${this.state.inventory.stimulant || 0}<small>−35 fatigue · −2 moral</small></button>
+          ${this.state.map === 'city' ? '<button data-menu-action="care-core">Repos au Cœur<small>Sommeil et provisions de la cité</small></button>' : '<p>Repose-toi dans un sanctuaire disponible ou retourne au Cœur de Nox Arca.</p>'}
+        </div>
+        <p>Erreurs de soin de cette vie : <strong>${p.careMistakes}</strong>. Elles influencent les affinités d’évolution sans bloquer définitivement une forme.</p>
+      </section>`;
+    }
+
+    renderEvolutionGuide() {
+      const { decision, routes } = getEvolutionGuide(this.state.partner);
+      if (!routes.length) return '';
+      return `<section class="partner-guide" aria-labelledby="evolution-guide-heading">
+        <h3 id="evolution-guide-heading">LES QUATRE VOIES DU LIEN</h3>
+        <p>Niveau ${decision.requiredLevel} pour le stade ${decision.targetStage}. Les indices ci-dessous viennent des règles d’évolution : ce sont des affinités, pas des probabilités. La voie la plus élevée l’emporte au moment de la transformation.</p>
+        <div class="evolution-routes">${routes.map((route) => {
+          const known = route.dominant || this.state.partner.evolutions.includes(route.targetFormId);
+          const target = known ? FORMS[route.targetFormId]?.name : 'Forme à découvrir';
+          const details = route.contributions.slice(0, 3).map((part) => `${part.label} +${part.value.toFixed(1)}`).join(' · ');
+          return `<article class="data-card evolution-route ${route.dominant ? 'dominant' : ''}">
+            <div class="route-heading"><h4>${route.name}</h4><b>${route.score.toFixed(1)}</b></div>
+            <span class="badge ${route.dominant ? 'ok' : ''}">${route.dominant ? 'TENDANCE ACTUELLE' : 'AUTRE TRAJECTOIRE'}</span>
+            <p><strong>${escapeHtml(target)}</strong></p><p>${escapeHtml(route.advice)}</p>
+            <details><summary>Comprendre cet indice</summary><p>${escapeHtml(details)}</p>${route.concord ? `<p>Repères : lien ${route.concord.bondTarget}, stabilité des soins ${route.concord.stabilityTarget}. En dessous, l’indice reçoit une pénalité, sans verrou absolu. Pénalité actuelle : ${route.concord.penalty.toFixed(1)}.</p>` : ''}</details>
+          </article>`;
+        }).join('')}</div>
+      </section>`;
     }
 
     renderInventoryMenu() {
@@ -3363,7 +3475,7 @@ import {
 
     handleMenuClick(event) {
       const button = event.target.closest('[data-menu-action]');
-      if (!button || !this.state) return;
+      if (!button || button.disabled || !this.state) return;
       const action = button.dataset.menuAction;
       this.audio.play('ui');
       if (action === 'rename') {
@@ -3375,8 +3487,25 @@ import {
           this.saveGame(false);
         }
       } else if (action === 'use-item') {
-        this.useItem(button.dataset.item);
+        const itemId = button.dataset.item;
+        this.useItem(itemId);
         this.renderMenu();
+        requestAnimationFrame(() => {
+          if (DOM.menu.classList.contains('hidden')) return;
+          const sameItem = Array.from(DOM.menuContent.querySelectorAll('[data-menu-action="use-item"]:not(:disabled)'))
+            .find((candidate) => candidate.dataset.item === itemId);
+          (sameItem || DOM.menuContent.querySelector('[data-menu-action="use-item"]:not(:disabled)')
+            || DOM.menuContent.querySelector('button:not(:disabled)')
+            || DOM.menuTabs.querySelector('.active'))?.focus();
+        });
+      } else if (action === 'care-core') {
+        if (this.mode !== 'world' || this.state.map !== 'city') return;
+        this.openService('core');
+        requestAnimationFrame(() => {
+          if (DOM.service.classList.contains('hidden')) return;
+          (DOM.serviceContent.querySelector('button:not(:disabled)')
+            || DOM.service.querySelector('button:not(:disabled)'))?.focus();
+        });
       } else if (action === 'save') {
         this.saveGame();
       } else if (action === 'download-save') {
@@ -3451,6 +3580,7 @@ import {
         this.audio.play('heal');
       }
       this.state.inventory[id] -= 1;
+      this.reconcilePartnerCare();
       if (!inBattle) this.toast(`${item.name} utilisé.`);
       this.updateHud();
       this.saveGame(false);
@@ -3568,9 +3698,10 @@ import {
         html += this.serviceButton('clinic-morale', 'Thérapie symbiotique', 'Moral +20 et lien +5.', '40 CRÉDITS', this.state.credits < 40);
       } else if (type === 'arena') {
         const level = Math.max(3, Math.min(12, p.level + this.state.arenaWins));
-        html += this.serviceButton('arena-challenge', `Défi d’arène ${this.state.arenaWins + 1}`, `Affronte un adversaire de niveau ${level}. Aucune perte de crédits en cas de défaite.`, `${40 + level * 8} CRÉDITS DE RÉCOMPENSE`);
+        html += this.serviceButton('arena-challenge', `Défi d’arène ${this.state.arenaWins + 1}`, `Affronte un adversaire de niveau ${level}. Aucune perte de crédits en cas de défaite.`, `${40 + level * 8} CRÉDITS DE RÉCOMPENSE`, Boolean(this.state.arenaCups.active));
         const championReward = this.state.arenaEliteRewardClaimed ? 'Graine déjà obtenue ce cycle ; XP et crédits restent disponibles.' : 'Première victoire du cycle : une Graine de Cœur.';
-        html += this.serviceButton('arena-elite', 'Épreuve du Champion', `Combat difficile contre une créature blindée. ${championReward}`, this.state.arenaEliteRewardClaimed ? 'REVANCHE DU CHAMPION' : 'GRAINE DU CHAMPION', p.level < 6);
+        html += this.serviceButton('arena-elite', 'Épreuve du Champion', `Combat difficile contre une créature blindée. ${championReward}`, this.state.arenaEliteRewardClaimed ? 'REVANCHE DU CHAMPION' : 'GRAINE DU CHAMPION', p.level < 6 || Boolean(this.state.arenaCups.active));
+        html += this.renderArenaCups();
       } else if (type === 'training') {
         const cost = 28 + this.state.trainingLevel * 4;
         const disabled = p.fatigue >= 88 || this.state.credits < cost;
@@ -3614,6 +3745,74 @@ import {
       DOM.serviceContent.innerHTML = html;
     }
 
+    formatCupReward(reward) {
+      return [
+        `${reward.credits} crédits`,
+        ...Object.entries(reward.inventory).map(([id, count]) => `${count} × ${ITEMS[id]?.name || id}`),
+      ].join(' · ');
+    }
+
+    renderArenaCups() {
+      const progress = normalizeArenaCupState(this.state.arenaCups);
+      const active = progress.active;
+      const opponent = getArenaCupOpponent(progress);
+      let html = '<section class="arena-cups" aria-labelledby="arena-cups-heading"><h3 id="arena-cups-heading">LES COUPES DE SKARN</h3><p>Trois manches, puis une dotation de finale. Tu peux te soigner et quitter l’arène entre les manches. Une défaite annule la série ; les records et trophées acquis restent conservés.</p>';
+      if (active && opponent) {
+        const cup = ARENA_CUPS[active.cupId];
+        html += `<article class="data-card active-cup"><h4>${cup.name} · MANCHE ${active.round + 1}/3</h4>
+          <p>Adversaire : <strong>${opponent.name}</strong> · niveau de base ${opponent.level} · ${opponent.role}.</p>
+          <p>${opponent.hint}</p><p>${active.round} victoire(s) · ${active.totalTurns} tour(s) cumulés. La difficulté et la loi du cycle restent appliquées.</p>
+          <div class="care-actions">${this.serviceButton('cup:resume', 'Combattre la prochaine manche', 'Le point de reprise est enregistré avant le combat.', `MANCHE ${active.round + 1}/3`)}
+          ${this.serviceButton('cup:abandon', 'Abandonner la série', 'Annule seulement les manches en cours. Les victoires passées et leurs records restent acquis.', 'REPARTIR DE LA MANCHE 1')}</div></article>`;
+      }
+      html += '<div class="cup-grid">';
+      for (const cup of Object.values(ARENA_CUPS)) {
+        const availability = getCupAvailability(cup.id, this.state.partner, progress);
+        const record = progress.completed[cup.id];
+        const reward = record ? cup.repeatReward : cup.firstReward;
+        html += `<article class="data-card cup-card"><h4>${cup.name}</h4>
+          <span class="badge ${record ? 'ok' : ''}">${record ? `${record.clears} VICTOIRE(S)` : `NIVEAU ${cup.minLevel}`}</span>
+          <p>${cup.description}</p><p>${escapeHtml(availability.message)}</p>
+          <ol class="cup-rounds">${cup.rounds.map((round) => `<li>${round.name}<small>Niv. ${round.level} · ${round.role}${round.boss ? ' · Finale' : ''}</small></li>`).join('')}</ol>
+          <p>Record personnel : <strong>${record?.bestTurns ? `${record.bestTurns} tours` : 'aucun'}</strong></p>
+          <p>${record ? 'Dotation de revanche' : 'Première dotation'} : ${escapeHtml(this.formatCupReward(reward))}.</p>
+          ${this.serviceButton(`cup:start:${cup.id}`, record ? 'Rejouer cette coupe' : 'Entrer dans la coupe', 'Les récompenses de première victoire sont uniques, y compris après un Nouveau Cycle+.', availability.available ? 'ENTRÉE LIBRE' : 'INDISPONIBLE', !availability.available)}
+        </article>`;
+      }
+      return html + '</div></section>';
+    }
+
+    enterArenaCup(cupId = null) {
+      if (!this.state || this.mode !== 'world' || this.state.map !== 'city'
+        || this.serviceType !== 'arena' || !this.state.recruited.includes('skarn')) return false;
+      if (cupId !== null) {
+        const plan = startArenaCup(cupId, this.state.partner, this.state.arenaCups);
+        if (!plan.ok) { this.toast(plan.message || 'Cette coupe est indisponible.'); return false; }
+        this.state.arenaCups = plan.state;
+      }
+      const opponent = getArenaCupOpponent(this.state.arenaCups);
+      if (!opponent) return false;
+      const enemy = applyArenaCupOpponent(
+        this.makeEnemy(opponent, { boss: opponent.boss, patrolId: null }),
+        this.state.arenaCups,
+      );
+      if (!enemy) return false;
+      this.closeOverlays();
+      this.startBattle(enemy);
+      return true;
+    }
+
+    withdrawArenaCup() {
+      if (!this.state || this.mode !== 'world' || this.state.map !== 'city'
+        || this.serviceType !== 'arena' || !this.state.recruited.includes('skarn')) return false;
+      if (!this.state.arenaCups.active) return false;
+      this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
+      this.saveGame(false);
+      this.renderService();
+      this.toast('Série abandonnée. Les records et les dotations déjà obtenus sont conservés.');
+      return true;
+    }
+
     handleServiceClick(event) {
       const button = event.target.closest('[data-service-action]');
       if (!button || button.disabled || !this.state) return;
@@ -3621,6 +3820,12 @@ import {
       this.audio.play('ui');
       const p = this.state.partner;
       if (action === 'noop') return;
+      if (action.startsWith('cup:')) {
+        if (action === 'cup:resume') this.enterArenaCup();
+        else if (action === 'cup:abandon') this.withdrawArenaCup();
+        else if (action.startsWith('cup:start:')) this.enterArenaCup(action.slice('cup:start:'.length));
+        return;
+      }
       if (action.startsWith('chronicle:')) {
         const [, operation, chronicleId, choiceId] = action.split(':');
         if (operation === 'start') this.beginChronicle(chronicleId);
@@ -3637,7 +3842,7 @@ import {
         let untilMorning = (24 - time.hours + 7) * 60 - time.minutes;
         if (time.hours < 7) untilMorning = (7 - time.hours) * 60 - time.minutes;
         untilMorning = Math.max(240, untilMorning);
-        this.advanceTime(untilMorning);
+        this.advanceTime(untilMorning, false, { resting: true });
         this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
         p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
         this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.');
@@ -3682,10 +3887,12 @@ import {
       } else if (action === 'clinic-morale') {
         if (this.spendCredits(40)) { p.morale = clamp(p.morale + 20, 0, 100); p.bond = clamp(p.bond + 5, 0, 100); this.audio.play('heal'); }
       } else if (action === 'arena-challenge') {
+        if (this.state.arenaCups.active) { this.toast('Termine ou abandonne la coupe en cours avant un défi isolé.'); return; }
         const level = Math.max(3, Math.min(12, p.level + this.state.arenaWins));
         const enemy = this.makeEnemy({ id: `arena_${this.state.arenaWins}`, name: `Écho d’Arène ${this.state.arenaWins + 1}`, style: ['feral','scarab','wing','mystic'][this.state.arenaWins % 4], color: '#ffcf6e', level }, { boss: true, patrolId: null });
         enemy.arena = true; enemy.credits = 40 + level * 8; this.closeOverlays(); this.startBattle(enemy); return;
       } else if (action === 'arena-elite') {
+        if (this.state.arenaCups.active) { this.toast('Termine ou abandonne la coupe en cours avant le Champion.'); return; }
         const enemy = this.makeEnemy({ id: 'arena_elite', name: 'COLOSSE CHITINEUX', style: 'titan', color: '#ffcf6e', level: Math.max(8, p.level + 1) }, { boss: true });
         enemy.arena = true; enemy.eliteReward = !this.state.arenaEliteRewardClaimed; this.closeOverlays(); this.startBattle(enemy); return;
       } else if (action.startsWith('train:')) {
@@ -3699,7 +3906,7 @@ import {
       } else if (action.startsWith('track:')) {
         const id = action.split(':')[1]; this.state.flags.trackedResident = id; this.toast(`${RESIDENTS[id].name} est maintenant suivi dans le HUD.`); this.closeOverlays(); return;
       } else if (action === 'care-bond') {
-        if (this.spendCredits(45)) { p.bond = clamp(p.bond + 12, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.fatigue = clamp(p.fatigue - 8, 0, 100); this.advanceTime(60); this.audio.play('heal'); }
+        if (this.spendCredits(45)) { p.bond = clamp(p.bond + 12, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.fatigue = clamp(p.fatigue - 8, 0, 100); this.advanceTime(60, false, { resting: true }); this.audio.play('heal'); }
       } else if (action === 'care-discipline') {
         if (this.spendCredits(45)) { p.discipline = clamp(p.discipline + 12, 0, 100); p.morale = clamp(p.morale + 4, 0, 100); this.advanceTime(60); this.audio.play('heal'); }
       } else if (action === 'care-balance') {
@@ -3719,6 +3926,7 @@ import {
       } else if (action === 'security-drill') {
         const enemy = this.makeEnemy({ id: 'security_drill', name: 'SENTINELLE DU BASTION', style: 'scarab', color: '#ffb75e', level: Math.max(8, p.level) }, { boss: true }); enemy.arena = true; enemy.credits += 80; this.closeOverlays(); this.startBattle(enemy); return;
       }
+      this.reconcilePartnerCare();
       this.updateHud();
       this.renderService();
       this.saveGame(false);
@@ -3784,6 +3992,8 @@ import {
       const rebirths = p.rebirths + 1;
       const evolutions = [...p.evolutions];
       this.state.partner = makeDefaultState(starter).partner;
+      this.state.partnerCare = normalizeCareState();
+      this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       Object.assign(this.state.partner, {
         name: previousName, rebirths, evolutions,
         power: starter.stats.power + bonus.power,
@@ -3837,7 +4047,9 @@ import {
         skillBurst: 0,
         ended: false,
         result: null,
-        log: `${enemy.name} bloque le passage.`,
+        log: enemy.arenaCupId
+          ? `${ARENA_CUPS[enemy.arenaCupId].name} · Manche ${enemy.arenaCupRound + 1}/3 · ${enemy.name}`
+          : `${enemy.name} bloque le passage.`,
       };
       this.gamepadCommandIndex = 0;
       DOM.battleUi.classList.remove('hidden');
@@ -4191,6 +4403,20 @@ import {
 
     resolveVictory() {
       const enemy = this.battle.enemy;
+      const cupResult = enemy.arenaCupId ? recordArenaCupWin(this.state.arenaCups, {
+        cupId: enemy.arenaCupId,
+        round: enemy.arenaCupRound,
+        enemyId: enemy.id,
+        turns: this.battle.turn,
+      }) : null;
+      if (cupResult && !cupResult.ok) {
+        DOM.battleUi.classList.add('hidden');
+        this.mode = 'world';
+        document.body.classList.remove('in-battle');
+        this.battle = null;
+        this.toast('Cette manche ne correspond plus à la série active. Reprends la coupe auprès de Skarn.', 5000);
+        return;
+      }
       const p = this.state.partner;
       DOM.battleUi.classList.add('hidden');
       this.mode = 'world';
@@ -4227,6 +4453,15 @@ import {
         this.state.arenaEliteRewardClaimed = true;
       }
       if (enemy.arena) this.state.arenaWins += 1;
+      if (cupResult) {
+        this.state.arenaCups = cupResult.state;
+        if (cupResult.reward) {
+          this.state.credits = Math.min(SAVE_VALUE_LIMITS.counter, this.state.credits + cupResult.reward.credits);
+          for (const [id, amount] of Object.entries(cupResult.reward.inventory)) {
+            this.state.inventory[id] = Math.min(SAVE_VALUE_LIMITS.counter, (this.state.inventory[id] || 0) + amount);
+          }
+        }
+      }
       this.updateDailyContract(enemy);
       const progress = this.gainXp(enemy.xp);
       // Tous les effets de victoire précèdent la sauvegarde et les dialogues interruptibles.
@@ -4246,7 +4481,18 @@ import {
       this.saveGame(false);
 
       const afterProgress = () => {
-        if (enemy.final) {
+        if (cupResult) {
+          const summary = cupResult.completed
+            ? [
+              `${cupResult.cup.name} remportée en ${cupResult.totalTurns} tours ! ${cupResult.newRecord ? 'Nouveau record personnel.' : `Meilleur record : ${cupResult.bestTurns} tours.`}`,
+              `${cupResult.firstClear ? 'Première dotation' : 'Dotation de revanche'} : ${this.formatCupReward(cupResult.reward)}. Le résultat et les objets sont enregistrés.`,
+            ]
+            : [
+              `Manche ${enemy.arenaCupRound + 1}/3 remportée. Prochain adversaire : ${cupResult.enemy.name}.`,
+              'Tu peux préparer ton partenaire avant la prochaine manche. Skarn conserve ta place même si tu quittes la cité ou recharges ta partie.',
+            ];
+          this.showDialogue('SKARN — COUPES DE LA CITÉ', summary, () => this.openService('arena', RESIDENTS.skarn.name));
+        } else if (enemy.final) {
           this.showEnding();
         } else if (presentRecruitment) {
           presentRecruitment();
@@ -4276,6 +4522,8 @@ import {
     resolveDefeat() {
       const enemy = this.battle.enemy;
       const arena = Boolean(enemy.arena);
+      const failedCup = enemy.arenaCupId ? ARENA_CUPS[enemy.arenaCupId] : null;
+      if (failedCup) this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       DOM.battleUi.classList.add('hidden');
       this.mode = 'world';
       document.body.classList.remove('in-battle');
@@ -4289,11 +4537,13 @@ import {
       p.hunger = Math.max(35, p.hunger);
       p.morale = clamp(p.morale - 8, 0, 100);
       p.bond = clamp(p.bond - 2, 0, 100);
-      p.careMistakes += 1;
-      this.advanceTime(240);
-      this.changeMap('city', 480, 360);
+      p.careMistakes = Math.min(SAVE_VALUE_LIMITS.stat, p.careMistakes + 1);
+      this.advanceTime(240, false, { resting: true });
+      this.reconcilePartnerCare();
+      this.changeMap('city', 480, 360, null, 0);
       this.showDialogue('VESPERA — SIGNAL D’URGENCE', [
         `Le Cœur a rappelé votre lien avant sa rupture. ${lost ? `${lost} crédits ont été perdus pendant l’extraction.` : 'L’Arène a couvert le coût de l’extraction.'}`,
+        failedCup ? `${failedCup.name} : la série est terminée. Les records et trophées déjà acquis sont conservés ; Skarn proposera une nouvelle tentative.` : '',
         'La défaite n’efface rien : entraîne ton partenaire, soigne ses besoins ou recrute de nouveaux services avant de repartir.',
       ]);
     }
@@ -5374,6 +5624,7 @@ import {
       this.state.contract = null;
       this.state.arenaWins = 0;
       this.state.arenaEliteRewardClaimed = false;
+      this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       for (const regionId of REGION_IDS) {
         const layout = WORLD_LAYOUTS[regionId];
         this.state.flags[`shard_${regionId}`] = false;
