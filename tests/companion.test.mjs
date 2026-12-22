@@ -76,9 +76,16 @@ test('pousses, berges et Errants sont atteignables et dégagés', async () => {
   }
   for (const map of Object.values(MAPS)) {
     if (map.id === 'void') continue;
-    game.state.map = map.id; game.state.timeMinutes = 480 + 1440 * 3;
-    const spots = game.getForage(); assert.ok(spots.length >= 2, `${map.id} : deux pousses`);
-    for (const spot of spots) assert.ok(!(map.obstacles || []).some((rect) => touches(spot, rect, 14)), `${spot.id} hors obstacle`);
+    game.state.map = map.id;
+    const others = [...(map.patrols || []).flatMap((patrol) => patrol.path || [patrol]), ...WANDERERS.filter(({ sectorId }) => sectorId === map.id)];
+    for (let day = 0; day < 12; day += 1) {
+      game.state.timeMinutes = 480 + 1440 * day;
+      const spots = game.getForage(); assert.ok(spots.length >= 2, `${map.id} : deux pousses`);
+      for (const spot of spots) {
+        assert.ok(!(map.obstacles || []).some((rect) => touches(spot, rect, 14)), `${spot.id} hors obstacle`);
+        assert.ok(others.every((other) => Math.hypot(other.x - spot.x, other.y - spot.y) > 60), `${spot.id} à l’écart des rondes et des Errants`);
+      }
+    }
   }
   assert.deepEqual(getForageSpots('city', 'city', 4, [{ x: 200, y: 200 }]), getForageSpots('city', 'city', 4, [{ x: 200, y: 200 }]));
 });

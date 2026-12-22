@@ -2455,7 +2455,11 @@ import {
         const city = map.id === 'city';
         const obstacles = [...(map.obstacles || []), ...(city ? [...Object.values(BUILDINGS), { x: 420, y: 215, w: 120, h: 130 }] : [])];
         const residents = Object.values(RESIDENTS).filter((resident) => resident.map === map.id);
-        this.forageSpots = getForageSpots(map.id, getMapRegionId(map.id), day, getOpenGround(map, obstacles), [...this.getClearPoints(map), ...residents, ...(city ? [{ x: 580, y: 348 }] : [])]);
+        // Rondes et Errants gardent leur espace, sinon une seule touche hésiterait entre cueillir et combattre.
+        const rounds = (map.patrols || []).flatMap((patrol) => (patrol.path || [patrol]).flatMap((point, index, path) => {
+          const next = path[(index + 1) % path.length]; return [point, { x: (point.x + next.x) / 2, y: (point.y + next.y) / 2 }];
+        }));
+        this.forageSpots = getForageSpots(map.id, getMapRegionId(map.id), day, getOpenGround(map, obstacles), [...this.getClearPoints(map), ...rounds, ...WANDERERS.filter(({ sectorId }) => sectorId === map.id), ...residents, ...(city ? [{ x: 580, y: 348 }] : [])]);
       }
       const { forage } = this.state.companion;
       return forage.day === day ? this.forageSpots.filter(({ id }) => !forage.taken.includes(id)) : this.forageSpots;
