@@ -58,3 +58,16 @@ test('décor reproductible, hors des obstacles, et sentiers qui contournent les 
   const route = findTrail({ x: 150, y: 250 }, { x: 600, y: 250 }, map.obstacles);
   assert.ok(route.length > 5); assert.ok(route.every(({ x, y }) => !(x > 300 && x < 360 && y > 100 && y < 400)));
 });
+
+test('une patrouille à portée s’arrête, puis reprend sa ronde', async () => {
+  const h = await createGameHarness(); place(h, 'wastes_gatefall', 480, 300);
+  const { game } = h; const find = () => game.getInteractables().find(({ type }) => type === 'enemy');
+  const tick = () => { game.elapsed += .1; game.updateWorld(.1, pad); };
+  const target = find(); Object.assign(game.state.player, { x: target.x, y: target.y });
+  game.nearestInteractable = target; tick();
+  const held = find(); for (let step = 0; step < 20; step += 1) tick();
+  assert.ok(Math.hypot(find().x - held.x, find().y - held.y) < .01);
+  Object.assign(game.state.player, { x: 40, y: 500 }); game.nearestInteractable = null;
+  for (let step = 0; step < 20; step += 1) tick();
+  assert.ok(Math.hypot(find().x - held.x, find().y - held.y) > 1);
+});

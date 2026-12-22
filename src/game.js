@@ -2049,6 +2049,8 @@ import {
 
       const fatiguePenalty = this.state.partner.fatigue > 85 ? .72 : this.state.partner.fatigue > 65 ? .88 : 1;
       // Une course tenue prend de l'élan ; s'arrêter ou changer de carte le remet à zéro.
+      // À portée d'affrontement, la ronde s'arrête : l'adversaire ne s'éloigne pas pendant l'appui.
+      if (this.nearestInteractable?.type === 'enemy') this.patrolHold = (this.patrolHold || 0) + dt;
       const moving = Math.abs(mx) + Math.abs(my) > .08;
       this.stride = moving ? Math.min(1, this.stride + dt * 1.1) : 0;
       this.walk = clamp(this.walk + (moving ? dt : -dt) * 7, 0, 1);
@@ -2667,7 +2669,7 @@ import {
         return { x: patrol.x, y: patrol.y, facing: 1 };
       }
       const seed = [...patrol.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) * .013;
-      const cursor = (this.elapsed * .13 + seed) % patrol.path.length;
+      const cursor = ((this.elapsed - (this.patrolHold || 0)) * .13 + seed) % patrol.path.length;
       const index = Math.floor(cursor);
       const nextIndex = (index + 1) % patrol.path.length;
       const amount = cursor - index;
