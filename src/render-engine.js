@@ -7,9 +7,9 @@ import {
  * createRenderEngine renvoie null si le navigateur ne convient pas ; le jeu garde alors son rendu 2D.
  */
 export const QUALITY_LEVELS = Object.freeze({
-  eco: Object.freeze({ label: 'ÉCO', pixels: 960 * 540, steps: 6, sky: 7 }),
-  high: Object.freeze({ label: 'HAUTE', pixels: 1600 * 900, steps: 12, sky: 14 }),
-  ultra: Object.freeze({ label: 'ULTRA', pixels: 2560 * 1440, steps: 20, sky: 24 }),
+  eco: Object.freeze({ label: 'ÉCO', pixels: 960 * 540, steps: 6, sky: 7, bake: 1440 }),
+  high: Object.freeze({ label: 'HAUTE', pixels: 1600 * 900, steps: 12, sky: 14, bake: 2400 }),
+  ultra: Object.freeze({ label: 'ULTRA', pixels: 2560 * 1440, steps: 20, sky: 24, bake: 3200 }),
 });
 export const THEME_INDEX = Object.freeze({ city: 0, wastes: 1, hive: 2, fog: 3, foundry: 4, void: 5 });
 const MAX_LIGHTS = 24;
@@ -183,7 +183,9 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
   };
   const allocate = (width, height) => {
     [baked, scene, bright, bloom].forEach(release);
-    baked = target(width, height, 3);
+    // Le décor est gravé à la densité vue par la caméra rapprochée.
+    const bakeWidth = Math.max(width, Math.min(QUALITY_LEVELS[level].bake, Math.round(width * 1.5)));
+    baked = target(bakeWidth, Math.round(bakeWidth * worldHeight / worldWidth), 3);
     scene = target(width, height);
     bright = target(Math.max(8, width >> 1), Math.max(8, height >> 1), 1, { mip: true });
     bloom = target(Math.max(8, width >> 2), Math.max(8, height >> 2));
@@ -282,7 +284,7 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
         baked.textures.forEach((handle, index) => u.tex(`uB${index}`, handle));
         u.tex('uField', fieldTexture); u.tex('uRipple', waves[waveIndex].textures[0]); u.tex('uSprite', spriteTexture); u.tex('uMirror', mirrorTexture);
         applySky(u, frame);
-        u.f('uRes', scene.width, scene.height); u.f('uLift', LIFT); u.f('uShake', ...frame.shake); u.i('uLightCount', count);
+        u.f('uRes', scene.width, scene.height); u.f('uLift', LIFT); u.f('uShake', ...frame.shake); u.f('uCam', frame.camera.x, frame.camera.y, 1 / frame.camera.zoom); u.i('uLightCount', count);
         if (count) { u.v4('uLights', lightData); u.v3('uLightColor', lightColors); }
         u.v3('uWaterAbsorb', frame.atmosphere.look.absorb); u.f('uClarity', 1.05);
       } else {

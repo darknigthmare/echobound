@@ -67,7 +67,7 @@ M ground(vec2 p){
   } else if (uTheme == 4){
     float t = tile(p, vec2(64., 44.), .0, id); vec2 q = abs(fract(p / vec2(64., 44.)) - .5) * vec2(64., 44.); float rivet = smoothstep(2.4, 1.4, length(q - vec2(27., 17.)));
     float grate = step(.76, id) * smoothstep(.2, .5, abs(fract(p.x / 6.) - .5)); float rust = smoothstep(.46, .66, n + f * .16);
-    m.c = mix(vec3(.12, .115, .115), vec3(.235, .22, .2), id * .6 + f * .3); m.c = mix(m.c, vec3(.27, .12, .05), rust * .7); m.c *= (.45 + .55 * t) * (1. - grate * .55); m.c += rivet * .05;
+    m.c = mix(vec3(.085, .088, .1), vec3(.17, .165, .165), id * .6 + f * .3); m.c = mix(m.c, vec3(.17, .082, .045), rust * .5); m.c *= (.45 + .55 * t) * (1. - grate * .55); m.c += rivet * .05;
     m.r = mix(.34, .85, rust); m.h = t + rivet - grate * .7 + f * .25; m.e = grate * step(.93, id) * .35;
   } else {
     vec3 v = vor(p / 66. + n * .6); vec3 v2 = vor(p / 23.); m.c = mix(vec3(.02, .018, .05), vec3(.09, .07, .17), v.y * .6 + n * .5) * (.6 + .4 * smoothstep(0., .1, v2.x));
@@ -130,10 +130,12 @@ vec3 aurora(vec2 p){ float n = texture(uNoise, vec2(p.x * .7 + uTime * .004, .3 
 `;
 
 export const SCENE = (steps) => `${HEAD}${UTIL}
-uniform sampler2D uB0, uB1, uB2, uField, uRipple, uSprite, uMirror; uniform vec2 uRes; uniform float uLift; uniform vec2 uShake;
+uniform sampler2D uB0, uB1, uB2, uField, uRipple, uSprite, uMirror; uniform vec2 uRes; uniform float uLift; uniform vec2 uShake; uniform vec3 uCam;
 uniform vec4 uLights[24]; uniform vec3 uLightColor[24]; uniform int uLightCount; uniform vec3 uWaterColor, uWaterAbsorb; uniform float uWaterGlow, uClarity;
 ${SKY_UNIFORMS}
 out vec4 o;
+// Les couches de créatures sont dessinées dans le repère de la caméra (uCam : coin et taille visible).
+vec2 cam(vec2 w){ return (w - uCam.xy) / (W * uCam.z); }
 float grain(vec2 c){ return fract(52.9829189 * fract(dot(c, vec2(.06711056, .00583715)))); }
 float sunShadow(vec2 g, float h, float jit){ float sh = 0.; vec2 d = uSun.xy / max(length(uSun.xy), .001); float slope = max(uSun.z, .18) / max(length(uSun.xy), .2);
   for (int i = 1; i <= ${steps}; i++){ float s = (float(i) - jit) * ${(52 / steps).toFixed(2)}; float q = texture(uField, (g + d * s) / W).r; sh = max(sh, sat((q - h - s * slope / uLift - .03) * 7. / (1. + s * .06))); } return 1. - sh; }
@@ -141,10 +143,10 @@ vec3 lights(vec2 g, float h, vec3 n, float wrap){ vec3 c = vec3(0.); for (int i 
 vec3 skyAt(vec2 p, vec2 n){ vec2 q = p * .8 + n * 210.; float c = cloudMap(q * 1.25 + vec2(0., 400.)); vec3 sky = mix(uSkyLow, uSkyTop, sat(.62 + n.y * 2.2)); float star = step(.9965, hash1(floor(q * .55))) * uNight * (1. - c); sky += aurora(q / W * vec2(1., 1.) - vec2(0., .2)) * .9; return mix(sky + star * .9, uFogColor * 1.1 + uSunColor * .2, c * .8); }
 void layer(inout vec3 col, vec2 p, float s, float speed, float amount, float size, vec3 c, float drift){ vec2 q = p / s; q.y -= uTime * speed; q.x -= uWind.x * drift * .1 + sin(uTime * .7 + p.y * .012 + s) * .25; vec2 i = floor(q), f = fract(q); vec2 h = hash2(i + s); float on = step(1. - amount, hash1(i * 1.7 + s)); vec2 d = f - .25 - h * .5; float tw = .6 + .4 * sin(uTime * 2.4 + h.x * 40.); col += c * on * tw * smoothstep(size, size * .15, length(d)); }
 void main(){
-  vec2 p = gl_FragCoord.xy / uRes * W - uShake; vec2 uv = p / W; float jit = grain(gl_FragCoord.xy + mod(uTime * 60., 64.) * 1.7);
+  vec2 p = uCam.xy + gl_FragCoord.xy / uRes * W * uCam.z - uShake; vec2 uv = p / W; float jit = grain(gl_FragCoord.xy + mod(uTime * 60., 64.) * 1.7);
   vec4 b0 = texture(uB0, uv), b1 = texture(uB1, uv), b2 = texture(uB2, uv); vec3 n = vec3(b1.xy, sqrt(max(.0, 1. - dot(b1.xy, b1.xy)))); vec2 g = p + vec2(0., b1.w * uLift); float h = b1.z; float face = step(.8, n.y) * step(n.z, .5);
   float cl = cloudMap(g + uSun.xy * 90.); float cs = 1. - cl * (.42 + .3 * uCloud); float sun = sunShadow(g, h, jit) * cs;
-  float spS = textureLod(uSprite, (g + normalize(uSun.xy + 1e-4) * vec2(9., 7.) + vec2(0., -5.)) / W, 3.).a; sun *= 1. - spS * .55 * (1. - face);
+  float spS = textureLod(uSprite, cam(g + normalize(uSun.xy + 1e-4) * vec2(9., 7.) + vec2(0., -5.)), 3.).a; sun *= 1. - spS * .55 * (1. - face);
   // Matière mouillée : plus sombre, plus lisse.
   float open = 1. - face; float flat_ = smoothstep(.75, .97, n.z); float wet = uWet * (.55 + .45 * flat_); vec3 alb = b0.rgb * mix(1., .56, wet); float rough = mix(b0.a, .16, wet * .8);
   alb = mix(alb, vec3(.62, .66, .74), smoothstep(.52, .8, texture(uNoise, g / 300.).r + uSnow * .34 + n.z * .1 - .1) * sat(uSnow * 1.4) * flat_ * (1. - sat(b2.r * 4.)) * .85);
@@ -164,7 +166,7 @@ void main(){
     vec3 trans = exp(-uWaterAbsorb * dep * uClarity); vec3 li = uAmbient + uSunColor * sun * .85 + lights(g, 0., N, .5);
     vec3 under = bed * li * trans * (1. + 1.5 * ca * sun * uSunColor * step(.02, b2.r)) + uWaterColor * (li * .62 + uWaterGlow * (1. + .5 * a.x)) * (1. - trans);
     vec3 refl = skyAt(g, wn * 1.3); for (int i = 1; i <= 7; i++){ float s = float(i) * 6.; vec2 q = g - vec2(wn.x * -14., s) ; vec4 fq = texture(uField, q / W); if (fq.r * uLift * 1.35 > s && fq.b > .4){ refl = texture(uB0, (q - vec2(0., fq.r * uLift * .55)) / W).rgb * (uAmbient * 1.3 + uSunColor * .4) + warm * texture(uB2, (q - vec2(0., fq.r * uLift * .55)) / W).b * uNight; break; } }
-    vec4 mi = texture(uMirror, (p + wn * 15.) / W); refl = refl * (1. - mi.a * .85) + mi.rgb * mi.rgb * (uAmbient * 1.2 + uSunColor * .6 + .35);
+    vec4 mi = texture(uMirror, cam(p + wn * 15.)); refl = refl * (1. - mi.a * .85) + mi.rgb * mi.rgb * (uAmbient * 1.2 + uSunColor * .6 + .35);
     float fr = .16 + .62 * pow(1. - sat(dot(N, V)), 3.) + dep * .26; fr *= smoothstep(.015, .12, w); vec3 wc = mix(under, refl, sat(fr));
     wc += uSunColor * pow(sat(dot(N, normalize(vec3(uSun.x * .22 + .06, -.27, 1.)))), 900.) * 3. * sun; float swell = texture(uNoise, g / vec2(210., 84.) + vec2(uTime * .011, uTime * .006) + wn * .25).r - texture(uNoise, g / vec2(150., 66.) - vec2(uTime * .009, -uTime * .005)).a; float crestL = pow(sat(1. - abs(swell) * 7.), 5.) * smoothstep(.12, .4, w); wc += (uSkyLow * .32 + uSunColor * .22 * sun) * crestL * (.45 + .55 * dep); for (int i = 0; i < uLightCount; i++){ vec3 d = vec3(uLights[i].xy - g, 46.); float at = sat(1. - length(d.xy) / (uLights[i].w * 1.25)); vec3 hv = normalize(normalize(d) + V); wc += uLightColor[i] * pow(sat(dot(N, hv)), 90.) * at * 1.5; }
     float edge = smoothstep(.02, .06, b2.r) * smoothstep(.2, .07, b2.r); float fo = texture(uNoise, (g + fl * .7 + wn * 20.) / 46.).g; float foam = edge * smoothstep(.4, .2, fo + .1 * sin(uTime * 1.4 + g.x * .06)) + smoothstep(.35, 1.1, abs(r0)) * .5;
@@ -173,14 +175,14 @@ void main(){
   if (b2.g > .02){ vec2 fl = vec2(uTime * 5., uTime * 1.4); float q = texture(uNoise, (g + fl) / 88. + texture(uNoise, (g - fl) / 140.).r * .22).r; float crust = smoothstep(.42, .6, q); vec3 hot = mix(vec3(3.6, 1.25, .2), vec3(.7, .07, .015), smoothstep(.3, .55, q)); col = mix(col, mix(hot, vec3(.055, .03, .028) * (uAmbient + .4), crust * .82), smoothstep(.02, .25, b2.g)); }
 
   // Créatures et effets : volume reconstruit depuis leur silhouette.
-  vec2 suv = uv; vec4 s = texture(uSprite, suv); if (s.a > .004){ vec2 q = vec2(5.) / W; float ax = textureLod(uSprite, suv + vec2(q.x, 0.), 2.5).a - textureLod(uSprite, suv - vec2(q.x, 0.), 2.5).a, ay = textureLod(uSprite, suv + vec2(0., q.y), 2.5).a - textureLod(uSprite, suv - vec2(0., q.y), 2.5).a;
+  vec2 suv = cam(p); vec4 s = texture(uSprite, suv); if (s.a > .004){ vec2 q = vec2(5.) / W; float ax = textureLod(uSprite, suv + vec2(q.x, 0.), 2.5).a - textureLod(uSprite, suv - vec2(q.x, 0.), 2.5).a, ay = textureLod(uSprite, suv + vec2(0., q.y), 2.5).a - textureLod(uSprite, suv - vec2(0., q.y), 2.5).a;
     vec2 q2 = vec2(11., 13.) / W; float bx = textureLod(uSprite, suv + vec2(q2.x, 0.), 4.).a - textureLod(uSprite, suv - vec2(q2.x, 0.), 4.).a, by = textureLod(uSprite, suv + vec2(0., q2.y), 4.).a - textureLod(uSprite, suv - vec2(0., q2.y), 4.).a; vec3 sn = normalize(vec3(-ax - bx * .8, -ay - by * .8, .62)); vec3 c = s.rgb / max(s.a, .004); float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); c = pow(c, vec3(2.2)); float em = smoothstep(.78, 1., mx) * smoothstep(.12, .6, mx - mn * .6);
-    vec3 sl = uAmbient * 1.25 + .06 + uSunColor * (sat(dot(sn, uSun)) * .95 + .12) * mix(.35, 1., sun) + lights(p, .3, sn, .45); vec3 sc = c * sl + c * em * (.12 + .85 * uNight) + (uSunColor * .5 + uAmbient) * pow(sat(1. - sn.z), 2.) * .4 * step(.25, mx); sc += uSunColor * pow(sat(dot(sn, Hs)), 26.) * .28 * sun; col = col * (1. - s.a) + sc * s.a; }
+    c = max(mix(vec3(dot(c, vec3(.3, .55, .15))), c, 1.18), 0.); vec3 sl = uAmbient * 1.02 + .03 + uSunColor * (sat(dot(sn, uSun)) * .82 + .06) * mix(.35, 1., sun) + lights(p, .3, sn, .45); vec3 sc = c * sl + c * em * (.12 + .85 * uNight) + (uSunColor * .5 + uAmbient) * pow(sat(1. - sn.z), 2.) * .24 * step(.25, mx); sc += uSunColor * pow(sat(dot(sn, Hs)), 26.) * .28 * sun; col = col * (1. - s.a) + sc * s.a; }
 
   // Voiles bas, nappes et précipitations.
-  float f1 = texture(uNoise, g / 620. + uWind * .02).r, f2 = texture(uNoise, g / 340. - uWind * .013 + .4).a; float fog = sat(uFog * (.25 + 1.5 * smoothstep(.3, .75, f1 * .6 + f2 * .5)) * (1. - h * .45)); vec3 fc = uFogColor * (1. + uFlash) + lights(g, .2, vec3(0., 0., 1.), 1.) * .22; fog *= 1. - .6 * texture(uSprite, p / W).a; col = mix(col, fc, fog * .58);
+  float f1 = texture(uNoise, g / 620. + uWind * .02).r, f2 = texture(uNoise, g / 340. - uWind * .013 + .4).a; float fog = sat(uFog * (.25 + 1.5 * smoothstep(.3, .75, f1 * .6 + f2 * .5)) * (1. - h * .45)); vec3 fc = uFogColor * (1. + uFlash) + lights(g, .2, vec3(0., 0., 1.), 1.) * .22; fog *= 1. - .6 * texture(uSprite, cam(p)).a; col = mix(col, fc, fog * .58);
   float wisps = smoothstep(.55, .85, texture(uNoise, p / 900. + uWind * .034 + .13).r + uCloud * .16) * uCloud * .13; col = mix(col, uFogColor * 1.25 + uSunColor * .15, wisps);
-  if (uDust > .01){ float d = texture(uNoise, vec2(p.x - uWind.x * 55., p.y * 2.6 + sin(p.x * .01) * 24.) / 520.).r; col = mix(col, vec3(.62, .36, .21) * (uAmbient * 1.5 + uSunColor * .7), uDust * smoothstep(.34, .8, d) * .62); layer(col, p, 26., -.1, uDust * .7, .07, vec3(.6, .4, .26) * .5, 26.); }
+  if (uDust > .01){ float d = texture(uNoise, vec2(p.x - uWind.x * 55., p.y * 2.6 + sin(p.x * .01) * 24.) / 520.).r; col = mix(col, vec3(.62, .36, .21) * (uAmbient * 1.5 + uSunColor * .7), uDust * smoothstep(.34, .8, d) * .62 * (1. - .6 * texture(uSprite, cam(p)).a)); layer(col, p, 26., -.1, uDust * .7, .07, vec3(.6, .4, .26) * .5, 26.); }
   if (uSnow > .01){ vec3 k = (uAmbient * 1.5 + uSunColor * .7) * .95; layer(col, p, 62., .55, uSnow, .055, k, 1.2); layer(col, p, 38., .8, uSnow, .06, k * .8, 1.8); layer(col, p, 22., 1.1, uSnow * .8, .07, k * .5, 2.4); }
   if (uSpores > .01){ layer(col, p, 58., -.13, uSpores * .8, .06, vec3(.75, 1.5, .5), .7); layer(col, p, 34., -.2, uSpores * .7, .055, vec3(.7, 1.1, .6) * .7, 1.); layer(col, p, 90., -.08, uSpores * .5, .05, vec3(1.3, .75, 1.6), .5); }
   if (uEmbers > .01){ layer(col, p, 54., -.75, uEmbers * .8, .045, vec3(3., 1.05, .2), 1.6); layer(col, p, 30., -1.1, uEmbers * .7, .05, vec3(2., .55, .1), 2.2); layer(col, p, 44., .5, uEmbers * .6, .05, vec3(.2), 1.); }
@@ -227,7 +229,7 @@ void main(){
   else if (uStage.z > 0. && under < 1.1 && p.y > uStage.y){ float fo = texture(uNoise, vec2(p.x / 60. + uTime * .05, uTime * .04)).g; col += (uAmbient + uSunColor * .4) * smoothstep(1.1, 1., under + fo * .06) * .6; }
   col += uBurstColor * uBurst.z * exp(-length((p - uBurst.xy) * vec2(1., 1.3)) / 110.) * 1.3;
   vec4 s = texture(uSprite, p / W); if (s.a > .004){ vec2 q = vec2(7.) / W, u = p / W; float ax = textureLod(uSprite, u + vec2(q.x, 0.), 3.5).a - textureLod(uSprite, u - vec2(q.x, 0.), 3.5).a, ay = textureLod(uSprite, u + vec2(0., q.y), 3.5).a - textureLod(uSprite, u - vec2(0., q.y), 3.5).a; vec2 q2 = vec2(30., 34.) / W; float bx = textureLod(uSprite, u + vec2(q2.x, 0.), 5.2).a - textureLod(uSprite, u - vec2(q2.x, 0.), 5.2).a, by = textureLod(uSprite, u + vec2(0., q2.y), 5.2).a - textureLod(uSprite, u - vec2(0., q2.y), 5.2).a; vec3 sn = normalize(vec3(-ax * .7 - bx * 1.1, -ay * .7 - by * 1.1, .6)); vec3 c = s.rgb / max(s.a, .004); float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); c = pow(c, vec3(2.2)); float em = smoothstep(.8, 1., mx) * smoothstep(.12, .6, mx - mn * .6); vec3 L = normalize(vec3(uSun.x, -.55, .75)); float hide = texture(uNoise, u * vec2(5., 2.9)).b;
-    vec3 sc = c * (uAmbient * 1.35 + .1 + uSunColor * (sat(dot(sn, L)) * 1.05 + .12) + uBurstColor * uBurst.z * .5) * (.78 + .42 * hide) + c * em * (.04 + .4 * uNight); sc += (uSunColor * .7 + uSkyLow * .5) * pow(sat(1. - sn.z), 2.2) * .7 * step(.2, mx); sc += uSunColor * pow(sat(dot(sn, normalize(L + vec3(0., 0., 1.)))), 30.) * .3; col = col * (1. - s.a) + sc * s.a; }
+    c = max(mix(vec3(dot(c, vec3(.3, .55, .15))), c, 1.25), 0.); vec3 sc = c * (uAmbient * .95 + .05 + uSunColor * (sat(dot(sn, L)) * .72 + .04) + uBurstColor * uBurst.z * .5) * (.78 + .42 * hide) + c * em * (.04 + .4 * uNight); sc += (uSunColor * .7 + uSkyLow * .5) * pow(sat(1. - sn.z), 2.2) * .28 * step(.2, mx); sc += uSunColor * pow(sat(dot(sn, normalize(L + vec3(0., 0., 1.)))), 30.) * .3; col = col * (1. - s.a) + sc * s.a; }
   if (uFog > .02){ float f = texture(uNoise, vec2(p.x / 700., p.y / 260.) + uWind * .02).r; col = mix(col, uFogColor, sat(uFog * smoothstep(.35, .75, f) * .55)); }
   if (uDust > .01){ float d = texture(uNoise, vec2(p.x - uWind.x * 70., p.y * 3.) / 520.).r; col = mix(col, vec3(.62, .36, .21) * (uAmbient * 1.4 + uSunColor * .7), uDust * smoothstep(.34, .8, d) * .5); }
   if (uSnow + uSpores + uEmbers > .01){ for (int i = 0; i < 3; i++){ float sc = 64. - float(i) * 17.; vec2 q = p / sc; q.y -= uTime * (uSnow > .3 ? .9 : -.4); q.x -= uWind.x * .2 + sin(uTime * .8 + p.y * .012) * .2; vec2 c = floor(q); float on = step(.35, hash1(c + float(i) * 11.)); float d = length(fract(q) - .25 - hash2(c) * .5); col += (uSnow * (uAmbient * 1.4 + .15) + uSpores * vec3(.6, 1.2, .4) + uEmbers * vec3(2.4, .75, .14)) * on * smoothstep(.06, .01, d) * .8; } }

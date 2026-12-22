@@ -112,7 +112,7 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
     pollGamepad: () => ({ x: 0, y: 0, action: false, cancel: false, menu: false, navX: 0, navY: 0 }),
   };
   game.audio = { muted: false, play() {}, setSettings() {}, update() {} };
-  game.particles = []; game.partnerTrail = []; game.gamepadCommandIndex = 0;
+  game.walk = 0; game.resetMechanics(); game.particles = []; game.partnerTrail = []; game.gamepadCommandIndex = 0;
   for (const method of ['spawnParticles', 'announce', 'updateHud', 'toast', 'applyAccessibilitySettings', 'buildBattleCommands', 'updateBattleUi']) {
     game[method] = () => {};
   }

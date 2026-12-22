@@ -21,6 +21,8 @@ Ces ajouts sont jouables localement contre l’IA. Les services réseau, échang
 - **Rendu WebGL2** : relief éclairé, ombres du soleil et des nuages, eau avec réfraction, caustiques, écume, ondes et reflets des créatures ; ciel volumétrique en combat et à l’écran titre. Sans WebGL2, après une perte de contexte ou avec l’option « Classique 2D », le jeu revient au rendu d’origine.
 - **Douze temps, six territoires** : pluie, orage, brume, neige de cendre, poussière, spores, braises, aurores… Le ciel découle de l’horloge de partie, sans donnée de sauvegarde. Un temps favorable ajoute 6 % aux techniques du partenaire si elles appartiennent à la famille indiquée. Le Journal affiche les prévisions ; le Cœur permet de veiller trois heures.
 - **Habitants** : fiche de condition, service et changement visible ; accueil à chaque arrivée ; réunion sur la place entre 18 h et 23 h et conversations selon l’heure, les présents et le temps.
+- **Terrain vivant** : vingt secteurs recomposés, une règle de terrain par région (rafales et abris, corolles de saut, veilleuses, purges de vapeur) et un écho enfoui par secteur. Voir [le guide du terrain et de la mise en scène](docs/TERRAIN_MISE_EN_SCENE.md).
+- **Mise en scène** : caméra rapprochée, plan d’arrivée, mini-carte, créatures dessinées par anatomie et combats avec élan, impact et dégâts affichés.
 - **Réglages** : qualité d’image et volumes séparés pour la musique, les effets et la météo, propres à l’appareil.
 
 La [note de livraison](docs/CIEL_EAU_CITE.md) précise les règles et les vérifications.
@@ -50,6 +52,9 @@ La version web est une PWA statique, sans dépendance d’exécution ni service 
 - `src/terrain-field.js` convertit chaque carte en relief, eau et lave, sans toucher aux collisions ;
 - `src/render-engine.js` et `src/render-shaders.js` forment le rendu WebGL2 ;
 - `src/weather-audio.js` synthétise pluie, vent, eau et tonnerre ;
+- `src/creature-art.js` dessine les treize familles de créatures et le gardien ;
+- `src/region-mechanics.js` décrit les règles de terrain et les vingt échos enfouis ;
+- `src/scenery.js` place le décor de chaque carte et trace les sentiers ;
 - `src/city-life.js` contient les fiches, accueils et conversations des habitants ;
 - `src/presentation-settings.js` conserve les réglages d’image et de volume de l’appareil ;
 - `src/platform.js`, `manifest.webmanifest` et `sw.js` assurent installation, mise à jour et fonctionnement hors ligne.

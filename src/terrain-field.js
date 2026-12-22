@@ -259,6 +259,23 @@ export function buildTerrainField(map, buildings = []) {
     }, 10);
   }
 
+  // Falaises de lisière : la carte devient un lieu fermé, percé seulement par ses vrais passages.
+  if (map.openings) {
+    for (let py = 0; py < height; py += 1) for (let px = 0; px < width; px += 1) {
+      const x = (px + .5) * scale; const y = (py + .5) * scale;
+      const edge = Math.min(x - 3, WORLD_WIDTH - 3 - x, y - 46, WORLD_HEIGHT - 2 - y);
+      if (edge > 24) continue;
+      const jag = (noise(x * .045 + 61, y * .045 + 17) - .5) * 24;
+      let ridge = smoothstep(9, -8, edge + jag);
+      for (const opening of map.openings) ridge *= smoothstep(30, 52, Math.hypot(opening.x - x, (opening.y - y) * .9));
+      if (ridge <= .02) continue;
+      const offset = (py * width + px) * 4;
+      data[offset] = Math.max(data[offset], ridge * (.5 + noise(x * .05, y * .05) * .5));
+      data[offset + 1] *= 1 - ridge;
+      data[offset + 2] = Math.max(data[offset + 2], ridge > .12 ? MATERIAL.structure : 0);
+    }
+  }
+
   for (const building of buildings) {
     const cx = building.x + building.w / 2; const cy = building.y + building.h / 2;
     paint(data, building, (x, y, offset) => {
@@ -292,6 +309,9 @@ function paint(data, rect, callback, margin = 14) {
     for (let px = x0; px <= x1; px += 1) callback((px + .5) * scale, (py + .5) * scale, (py * FIELD_WIDTH + px) * 4);
   }
 }
+
+/** Vrai pour un volume plein ; les bassins ne coupent ni le vent ni la vue. */
+export const isSolid = (kind) => structureLift(kind) > 0;
 
 /** Profondeur d'eau au point du monde donné, pour les remous et les sons de pas. */
 export function sampleWater(field, x, y) {

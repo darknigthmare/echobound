@@ -63,7 +63,34 @@ import {
   getWeatherTechniqueMultiplier,
 } from './weather-system.js';
 import {
+  drawCreature,
+  drawGuardian,
+} from './creature-art.js';
+import {
+  GUST,
+  LANTERN_RADIUS,
+  PAD_RADIUS,
+  SECRET_COUNT,
+  SECRET_FLAGS,
+  SECRET_RADIUS,
+  SECTOR_MECHANICS,
+  SECTOR_SECRETS,
+  VENT,
+  countSecrets,
+  getCycle,
+  getVentCycle,
+  isSheltered,
+  secretFlag,
+} from './region-mechanics.js';
+import {
+  SCENERY_LIGHTS,
+  buildScenery,
+  findTrail,
+  paintProp,
+} from './scenery.js';
+import {
   buildTerrainField,
+  isSolid,
   sampleWater,
   structureLift,
 } from './terrain-field.js';
@@ -155,6 +182,9 @@ import {
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth01 = (t) => t * t * (3 - 2 * t);
+  /** Fraction de l'élan d'attaque à laquelle le coup porte. */
+  const IMPACT = .72;
   const rand = (min, max) => Math.random() * (max - min) + min;
   const irand = (min, max) => Math.floor(rand(min, max + 1));
   const chance = (probability) => Math.random() < probability;
@@ -616,6 +646,10 @@ import {
         regionName: region.name,
         theme: region.theme,
         accent: region.accent,
+        openings: [
+          ...region.connections.flatMap(({ from, to }) => [from, to]).filter(({ sectorId }) => sectorId === sector.id),
+          ...(sector.role === 'entry' ? [{ x: 480, y: 518 }] : []),
+        ].map(({ x, y }) => ({ x, y })),
         sectorIndex: sectorIndex + 1,
         sectorCount: region.sectors.length,
       };
@@ -640,6 +674,7 @@ import {
       'guardian_wastes_defeated', 'guardian_hive_defeated',
       'guardian_fog_defeated', 'guardian_foundry_defeated',
       'finalUnlocked', 'endingSeen', 'ngPlus',
+      ...SECRET_FLAGS,
     ]);
     const choiceIds = new Map();
     const sanctuaryIds = new Set();
@@ -746,6 +781,7 @@ import {
     { id: 'bond_ninety', name: 'LIEN INDISSOCIABLE', text: 'Atteindre 90 de lien.', test: (g) => g.state.partner.bond >= 90 },
     { id: 'veteran', name: 'CHASSEUR D’ÉCHOS', text: 'Remporter 25 combats.', test: (g) => g.getTotalWins() >= 25 },
     { id: 'city_complete', name: 'NOX ARCA COMPLÈTE', text: 'Recruter les douze habitants.', test: (g) => g.state.recruited.length >= Object.keys(RESIDENTS).length },
+    { id: 'echo_archivist', name: 'ARCHIVISTE DES ÉCHOS', text: 'Retrouver les vingt échos enfouis des quatre régions.', test: (g) => countSecrets(g.state.flags) >= SECRET_COUNT },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -1014,6 +1050,10 @@ import {
         victory: () => this.chord([392, 523, 659, 784], 0.35, 'triangle', 0.09),
         recruit: () => this.chord([261, 392, 523, 659], 0.5, 'sine', 0.08),
         portal: () => { this.effect(120, 0.45, 'sine', 0.12, 700); this.effect(900, 0.25, 'triangle', 0.05, -400); },
+        launch: () => this.effect(180, .34, 'sine', .12, 620),
+        land: () => this.effect(150, .1, 'triangle', .1, -70),
+        lantern: () => this.chord([523, 784], .3, 'sine', .05),
+        gust: () => { this.effect(95, 1.5, 'sine', .07, 60); this.effect(190, 1.2, 'triangle', .025, 110); },
         discovery: () => this.chord([293.66, 440, 587.33], .38, 'sine', .065),
         evolution: () => this.chord([220, 330, 440, 660, 880], 0.75, 'sine', 0.08),
         defeat: () => this.chord([220, 185, 147], 0.45, 'sawtooth', 0.06),
@@ -1063,174 +1103,6 @@ import {
     ctx.restore();
   }
 
-  function drawMonster(ctx, x, y, scale, style, color, facing = 1, stage = 1, t = 0, options = {}) {
-    const bob = Math.sin(t * 3 + x * 0.01) * 2.2 * scale;
-    const pulse = 1 + Math.sin(t * 2.1 + y * 0.01) * 0.03;
-    const s = scale * pulse;
-    const dir = facing >= 0 ? 1 : -1;
-    const outline = options.outline || '#08101a';
-    const light = options.light || '#f6fbff';
-    const dark = options.dark || '#1a2031';
-
-    ctx.save();
-    ctx.translate(x, y + bob);
-    ctx.scale(dir * s, s);
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = outline;
-    ctx.lineWidth = 3 / Math.max(0.5, s);
-
-    const fill = (pathColor = color) => {
-      ctx.fillStyle = pathColor;
-      ctx.fill();
-      ctx.stroke();
-    };
-
-    if (style === 'feral' || style === 'dread') {
-      const dread = style === 'dread' || stage >= 3;
-      ctx.beginPath();
-      ctx.moveTo(-30, 8); ctx.quadraticCurveTo(-18, -24, 10, -22); ctx.quadraticCurveTo(34, -18, 39, 2); ctx.quadraticCurveTo(33, 23, 5, 20); ctx.quadraticCurveTo(-20, 24, -30, 8); fill();
-      ctx.beginPath();
-      ctx.moveTo(18, -17); ctx.lineTo(30, -35 - stage * 2); ctx.lineTo(34, -14); fill(dark);
-      ctx.beginPath();
-      ctx.moveTo(-8, -21); ctx.lineTo(1, -36 - stage * 3); ctx.lineTo(8, -20); fill(dark);
-      ctx.beginPath();
-      ctx.moveTo(-24, 9); ctx.quadraticCurveTo(-48, -2, -43, -20); ctx.quadraticCurveTo(-31, -8, -24, -1); ctx.stroke();
-      const legY = 17;
-      [-16, 12, 27].forEach((lx, index) => {
-        ctx.beginPath(); ctx.moveTo(lx, legY - index * 1.5); ctx.lineTo(lx - 3, 33 + index); ctx.lineTo(lx + 7, 33 + index); ctx.stroke();
-      });
-      ctx.fillStyle = dread ? '#ffffff' : light;
-      ctx.beginPath(); ctx.ellipse(23, -4, 4.5, 3, 0, 0, TAU); ctx.fill();
-      ctx.fillStyle = outline; ctx.beginPath(); ctx.arc(24.5, -4, 1.4, 0, TAU); ctx.fill();
-      if (dread) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2 / s;
-        for (let i = 0; i < 4; i += 1) {
-          ctx.beginPath(); ctx.moveTo(-12 + i * 10, -20); ctx.lineTo(-6 + i * 10, -34 - i * 2); ctx.stroke();
-        }
-        ctx.beginPath(); ctx.moveTo(35, 4); ctx.lineTo(48, 10); ctx.lineTo(36, 15); ctx.fillStyle = '#f6fbff'; ctx.fill(); ctx.stroke();
-      }
-    } else if (style === 'shell' || style === 'titan' || style === 'scarab') {
-      const titan = style === 'titan' || stage >= 3;
-      ctx.beginPath();
-      ctx.ellipse(0, -2, titan ? 34 : 28, titan ? 31 : 24, 0, 0, TAU); fill();
-      ctx.beginPath();
-      ctx.moveTo(-20, -22); ctx.lineTo(0, -35 - stage * 2); ctx.lineTo(20, -22); ctx.lineTo(10, 2); ctx.lineTo(-10, 2); ctx.closePath(); fill(dark);
-      const limb = titan ? 38 : 31;
-      [-1, 1].forEach((side) => {
-        ctx.beginPath(); ctx.moveTo(side * 21, -5); ctx.lineTo(side * limb, 12); ctx.lineTo(side * (limb - 4), 28); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(side * 13, 20); ctx.lineTo(side * 18, 39); ctx.lineTo(side * 5, 39); ctx.stroke();
-      });
-      ctx.fillStyle = light;
-      ctx.beginPath(); ctx.arc(-7, -7, 3.2, 0, TAU); ctx.arc(7, -7, 3.2, 0, TAU); ctx.fill();
-      if (style === 'scarab') {
-        ctx.strokeStyle = hexToRgba(light, .65);
-        ctx.beginPath(); ctx.moveTo(0, -27); ctx.lineTo(0, 20); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(-8, -29); ctx.quadraticCurveTo(-26, -42, -31, -27); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(8, -29); ctx.quadraticCurveTo(26, -42, 31, -27); ctx.stroke();
-      }
-      if (titan) {
-        ctx.strokeStyle = color;
-        ctx.beginPath(); ctx.moveTo(-30, -24); ctx.lineTo(-38, -46); ctx.lineTo(-12, -31); ctx.moveTo(30, -24); ctx.lineTo(38, -46); ctx.lineTo(12, -31); ctx.stroke();
-        ctx.fillStyle = hexToRgba(light, .75);
-        ctx.fillRect(-4, -45, 8, 18);
-      }
-    } else if (style === 'wing' || style === 'seraph' || style === 'bat') {
-      const seraph = style === 'seraph' || stage >= 3;
-      ctx.beginPath();
-      ctx.ellipse(0, -2, seraph ? 18 : 15, seraph ? 25 : 19, 0, 0, TAU); fill();
-      ctx.globalAlpha = .82;
-      [-1, 1].forEach((side) => {
-        ctx.beginPath();
-        ctx.moveTo(side * 8, -12);
-        ctx.quadraticCurveTo(side * (seraph ? 52 : 40), -40, side * (seraph ? 48 : 34), 2);
-        ctx.quadraticCurveTo(side * 30, 30, side * 8, 11);
-        ctx.closePath();
-        ctx.fillStyle = hexToRgba(color, .62);
-        ctx.fill(); ctx.stroke();
-        if (seraph) {
-          ctx.beginPath(); ctx.moveTo(side * 12, 2); ctx.quadraticCurveTo(side * 48, 10, side * 36, 35); ctx.quadraticCurveTo(side * 17, 27, side * 8, 12); ctx.stroke();
-        }
-      });
-      ctx.globalAlpha = 1;
-      ctx.beginPath(); ctx.moveTo(-10, -20); ctx.lineTo(-18, -32); ctx.lineTo(-5, -24); fill(dark);
-      ctx.beginPath(); ctx.moveTo(10, -20); ctx.lineTo(18, -32); ctx.lineTo(5, -24); fill(dark);
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(0, -8, 4, 0, TAU); ctx.fill();
-      ctx.strokeStyle = hexToRgba(light, .72);
-      ctx.beginPath(); ctx.arc(0, -8, seraph ? 19 : 14, 0, TAU); ctx.stroke();
-      if (style === 'bat') {
-        ctx.fillStyle = dark;
-        ctx.beginPath(); ctx.moveTo(-6, 16); ctx.lineTo(0, 27); ctx.lineTo(6, 16); ctx.fill();
-      }
-    } else if (style === 'mystic' || style === 'sovereign') {
-      const sovereign = style === 'sovereign' || stage >= 3;
-      ctx.beginPath();
-      ctx.moveTo(-26, 12); ctx.quadraticCurveTo(-18, -23, 0, -24); ctx.quadraticCurveTo(18, -23, 27, 12); ctx.quadraticCurveTo(12, 29, 0, 23); ctx.quadraticCurveTo(-12, 29, -26, 12); fill();
-      [-1, 1].forEach((side) => {
-        ctx.beginPath(); ctx.moveTo(side * 14, -18); ctx.quadraticCurveTo(side * 26, -42, side * 38, -30); ctx.lineTo(side * 24, -9); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(side * 18, 13); ctx.quadraticCurveTo(side * 42, 18, side * 38, 36); ctx.stroke();
-      });
-      ctx.fillStyle = light;
-      ctx.beginPath(); ctx.moveTo(-9, -6); ctx.lineTo(-2, -10); ctx.lineTo(-4, -1); ctx.closePath(); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(9, -6); ctx.lineTo(2, -10); ctx.lineTo(4, -1); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = hexToRgba(light, .7);
-      ctx.beginPath(); ctx.arc(0, -2, sovereign ? 38 : 30, 0, TAU); ctx.stroke();
-      if (sovereign) {
-        ctx.beginPath(); ctx.arc(0, -2, 49, 0, TAU); ctx.stroke();
-        for (let i = 0; i < 8; i += 1) {
-          const a = (i / 8) * TAU + t * .25;
-          ctx.beginPath(); ctx.moveTo(Math.cos(a) * 40, -2 + Math.sin(a) * 40); ctx.lineTo(Math.cos(a) * 54, -2 + Math.sin(a) * 54); ctx.stroke();
-        }
-      }
-    } else if (style === 'serpent') {
-      ctx.beginPath();
-      ctx.moveTo(-38, 15); ctx.bezierCurveTo(-15, -28, 13, 31, 39, -9); ctx.strokeStyle = color; ctx.lineWidth = 16 / s; ctx.stroke();
-      ctx.strokeStyle = outline; ctx.lineWidth = 3 / s; ctx.stroke();
-      ctx.beginPath(); ctx.ellipse(36, -12, 15, 11, -.2, 0, TAU); fill();
-      ctx.beginPath(); ctx.moveTo(43, -14); ctx.lineTo(55, -20); ctx.lineTo(47, -8); ctx.closePath(); fill(dark);
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(40, -15, 2.8, 0, TAU); ctx.fill();
-      ctx.strokeStyle = hexToRgba(light, .6); ctx.lineWidth = 2 / s;
-      for (let i = -25; i < 22; i += 14) { ctx.beginPath(); ctx.moveTo(i, -3); ctx.lineTo(i + 7, 8); ctx.stroke(); }
-    } else if (style === 'fungus') {
-      ctx.beginPath(); ctx.ellipse(0, 3, 19, 25, 0, 0, TAU); fill(dark);
-      ctx.beginPath(); ctx.ellipse(0, -18, 39, 21, 0, Math.PI, TAU); ctx.quadraticCurveTo(0, 2, -39, -18); fill();
-      ctx.fillStyle = hexToRgba(light, .8);
-      [-20, -4, 14, 25].forEach((px, index) => { ctx.beginPath(); ctx.arc(px, -21 + (index % 2) * 5, 4 + (index % 3), 0, TAU); ctx.fill(); });
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(-6, 4, 3, 0, TAU); ctx.arc(6, 4, 3, 0, TAU); ctx.fill();
-      ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(-10, 24); ctx.lineTo(-17, 37); ctx.moveTo(10, 24); ctx.lineTo(17, 37); ctx.stroke();
-    } else if (style === 'drone') {
-      ctx.beginPath(); ctx.moveTo(-27, -12); ctx.lineTo(0, -28); ctx.lineTo(29, -10); ctx.lineTo(24, 18); ctx.lineTo(-22, 20); ctx.closePath(); fill(dark);
-      ctx.beginPath(); ctx.ellipse(0, -3, 18, 13, 0, 0, TAU); fill();
-      ctx.fillStyle = light; ctx.fillRect(-12, -6, 24, 6);
-      ctx.fillStyle = color; ctx.fillRect(-3, -7, 7, 8);
-      ctx.strokeStyle = color; [-1, 1].forEach((side) => { ctx.beginPath(); ctx.moveTo(side * 20, 8); ctx.lineTo(side * 38, 22); ctx.lineTo(side * 26, 29); ctx.stroke(); });
-      ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(0, -40); ctx.arc(0, -43, 3, 0, TAU); ctx.stroke();
-    } else if (style === 'wraith') {
-      ctx.beginPath(); ctx.moveTo(-24, -22); ctx.quadraticCurveTo(0, -37, 24, -22); ctx.lineTo(18, 17); ctx.lineTo(8, 34); ctx.lineTo(0, 22); ctx.lineTo(-10, 35); ctx.lineTo(-20, 16); ctx.closePath(); fill(hexToRgba(color, .72));
-      ctx.fillStyle = outline; ctx.beginPath(); ctx.ellipse(0, -13, 15, 11, 0, 0, TAU); ctx.fill();
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(-6, -14, 2.6, 0, TAU); ctx.arc(6, -14, 2.6, 0, TAU); ctx.fill();
-      ctx.strokeStyle = hexToRgba(color, .5); ctx.beginPath(); ctx.arc(0, -5, 39, 0, TAU); ctx.stroke();
-    } else if (style === 'mask') {
-      ctx.beginPath(); ctx.ellipse(0, -4, 27, 34, 0, 0, TAU); fill(light);
-      ctx.fillStyle = dark;
-      ctx.beginPath(); ctx.moveTo(-18, -11); ctx.lineTo(-4, -16); ctx.lineTo(-9, -3); ctx.closePath(); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(18, -11); ctx.lineTo(4, -16); ctx.lineTo(9, -3); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = color; ctx.lineWidth = 4 / s; ctx.beginPath(); ctx.arc(0, 6, 12, .2, Math.PI - .2); ctx.stroke();
-      ctx.strokeStyle = hexToRgba(color, .65); ctx.beginPath(); ctx.moveTo(-24, 15); ctx.quadraticCurveTo(-43, 23, -38, 39); ctx.moveTo(24, 15); ctx.quadraticCurveTo(43, 23, 38, 39); ctx.stroke();
-    } else {
-      ctx.beginPath(); ctx.arc(0, 0, 25, 0, TAU); fill();
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(-7, -5, 3, 0, TAU); ctx.arc(7, -5, 3, 0, TAU); ctx.fill();
-    }
-
-    if (options.mark) {
-      ctx.strokeStyle = hexToRgba(light, .7);
-      ctx.lineWidth = 1.5 / s;
-      ctx.beginPath(); ctx.arc(0, -3, 48 + stage * 3, 0, TAU); ctx.stroke();
-    }
-    ctx.restore();
-  }
-
   class Game {
     constructor() {
       this.input = new InputManager();
@@ -1260,6 +1132,8 @@ import {
       this.serviceType = null;
       this.battle = null;
       this.partnerTrail = Array.from({ length: 16 }, () => ({ x: 480, y: 380 }));
+      this.walk = 0; this.terrainClock = 0; this.camera = null; this.arrival = null;
+      this.resetMechanics();
       this.particles = [];
       this.worldParticles = Array.from({ length: 70 }, (_, i) => ({
         x: seededNoise(i + 5) * W,
@@ -1477,7 +1351,8 @@ import {
       document.body.classList.add('game-active');
       document.body.classList.remove('in-battle');
       this.mode = 'world';
-      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x, y: this.state.player.y + 24 }));
+      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x - 26, y: this.state.player.y + 6 }));
+      this.camera = null; this.resetMechanics();
       DOM.starter.classList.add('hidden');
       DOM.title.classList.add('hidden');
       DOM.ending.classList.add('hidden');
@@ -1615,7 +1490,8 @@ import {
       DOM.starter.classList.add('hidden');
       DOM.hud.classList.remove('hidden');
       DOM.ending.classList.toggle('hidden', this.mode !== 'ending');
-      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x, y: this.state.player.y + 24 }));
+      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x - 26, y: this.state.player.y + 6 }));
+      this.camera = null; this.resetMechanics();
       this.applyAccessibilitySettings();
       this.ensureDailyContract();
       this.updateHud();
@@ -2172,8 +2048,12 @@ import {
       if (magnitude > 1) { mx /= magnitude; my /= magnitude; }
 
       const fatiguePenalty = this.state.partner.fatigue > 85 ? .72 : this.state.partner.fatigue > 65 ? .88 : 1;
-      const speed = 150 * fatiguePenalty;
+      // Une course tenue prend de l'élan ; s'arrêter ou changer de carte le remet à zéro.
       const moving = Math.abs(mx) + Math.abs(my) > .08;
+      this.stride = moving ? Math.min(1, this.stride + dt * 1.1) : 0;
+      this.walk = clamp(this.walk + (moving ? dt : -dt) * 7, 0, 1);
+      const speed = 150 * fatiguePenalty * (1 + Math.max(0, this.stride - .35) * .5);
+      if (this.updateMechanics(dt)) return;
       if (moving) {
         const dx = mx * speed * dt;
         const dy = my * speed * dt;
@@ -2184,8 +2064,7 @@ import {
         this.advanceTime(dt * .78, true);
       }
 
-      this.partnerTrail.unshift({ x: this.state.player.x, y: this.state.player.y });
-      if (this.partnerTrail.length > 18) this.partnerTrail.pop();
+      this.followPlayer();
 
       const interactables = this.getInteractables();
       const nearest = interactables
@@ -2194,6 +2073,88 @@ import {
         .sort((a, b) => a.distance - b.distance)[0] || null;
       this.nearestInteractable = nearest;
       this.updatePrompt(nearest);
+    }
+
+    /** La piste n'avance qu'avec le joueur : à l'arrêt, le partenaire reste à ses côtés. */
+    followPlayer() {
+      const { player } = this.state; const [last] = this.partnerTrail;
+      if (last && Math.hypot(player.x - last.x, player.y - last.y) < 2.4) return;
+      this.partnerTrail.unshift({ x: player.x, y: player.y });
+      if (this.partnerTrail.length > 18) this.partnerTrail.pop();
+    }
+
+    resetMechanics() {
+      this.launch = null; this.padLock = null; this.ventSafe = 0; this.stride = 0;
+      this.litLanterns = new Set();
+      this.gustPhase = 'rest';
+      this.terrainClock = GUST.warning + GUST.duration;
+    }
+
+    /** Règles de terrain du secteur. Renvoie vrai pendant un saut, où le joueur ne dirige pas. */
+    updateMechanics(dt) {
+      const mechanic = SECTOR_MECHANICS[this.state.map];
+      if (!mechanic) return false;
+      const { player } = this.state; const reducedMotion = this.getAccessibilitySettings().reducedMotion;
+      this.terrainClock += dt;
+      if (this.launch) {
+        const jump = this.launch;
+        jump.time = Math.min(1, jump.time + (reducedMotion ? 1 : dt / .78));
+        player.x = lerp(jump.from.x, jump.to.x, jump.time); player.y = lerp(jump.from.y, jump.to.y, jump.time);
+        this.followPlayer(); this.nearestInteractable = null; this.updatePrompt(null);
+        if (jump.time >= 1) { this.launch = null; this.padLock = jump.to; this.audio.play('land'); this.spawnParticles(player.x, player.y + 14, MAPS[this.state.map].accent, 12, 60); }
+        return true;
+      }
+      if (mechanic.type === 'pads') {
+        if (this.padLock && Math.hypot(player.x - this.padLock.x, player.y - this.padLock.y) > PAD_RADIUS + 10) this.padLock = null;
+        const pad = !this.padLock && mechanic.pads.find((entry) => Math.hypot(player.x - entry.x, player.y - entry.y) < PAD_RADIUS);
+        if (pad) { this.launch = { from: { x: player.x, y: player.y }, to: pad.to, time: 0 }; player.facing = pad.to.x > pad.x ? 'right' : 'left'; this.audio.play('launch'); this.spawnParticles(player.x, player.y + 12, '#bcff8d', 16, 80); }
+      } else if (mechanic.type === 'gust') {
+        const cycle = getCycle(this.terrainClock, GUST);
+        if (cycle.phase === 'warning' && this.gustPhase !== 'warning') this.audio.play('gust');
+        this.gustPhase = cycle.phase;
+        // Réduction des animations : le vent reste visible mais ne déplace plus personne.
+        if (cycle.power > 0 && !reducedMotion && !isSheltered(player.x, player.y, mechanic.direction, this.getObstacles(), isSolid)) this.tryMove(mechanic.direction * GUST.force * cycle.power * dt, 0);
+      } else if (mechanic.type === 'lanterns') {
+        mechanic.points.forEach((point, index) => {
+          if (this.litLanterns.has(index) || Math.hypot(player.x - point.x, player.y - point.y) > LANTERN_RADIUS) return;
+          this.litLanterns.add(index); this.audio.play('lantern'); this.spawnParticles(point.x, point.y - 14, '#ffd59a', 14, 55);
+          if (this.litLanterns.size === mechanic.points.length && !this.state.flags[secretFlag(this.state.map)]) this.toast('Les trois veilleuses brûlent : un écho enfoui se révèle.', 3200);
+        });
+      } else if (mechanic.type === 'vents') {
+        this.ventSafe = Math.max(0, this.ventSafe - dt);
+        mechanic.points.forEach((point, index) => {
+          const dx = player.x - point.x; const dy = player.y - point.y; const distance = Math.hypot(dx, dy);
+          if (this.ventSafe > 0 || distance > VENT.radius || getVentCycle(this.terrainClock, index).phase !== 'active') return;
+          this.ventSafe = 1.2; this.shake = .35; this.audio.play('hit');
+          const p = this.state.partner; p.hp = Math.max(1, Math.round(p.hp - p.maxHp * .05));
+          for (let step = 0; step < 12; step += 1) { this.tryMove((dx / (distance || 1) || 0) * 3.4, 0); this.tryMove(0, (distance ? dy / distance : 1) * 3.4); }
+          this.toast(`Purge de vapeur : ${p.name} encaisse le choc. Attendez l’arrêt du jet.`, 2200);
+        });
+      }
+      return false;
+    }
+
+    isSecretVisible(mapId) {
+      if (!SECTOR_SECRETS[mapId] || this.state.flags[secretFlag(mapId)]) return false;
+      const mechanic = SECTOR_MECHANICS[mapId];
+      return mechanic.type !== 'lanterns' || this.litLanterns.size === mechanic.points.length;
+    }
+
+    collectSecret(mapId) {
+      if (!this.isSecretVisible(mapId)) return;
+      const secret = SECTOR_SECRETS[mapId]; const { region, accent } = MAPS[mapId];
+      this.state.flags[secretFlag(mapId)] = true;
+      this.state.credits += 20;
+      this.state.partner.bond = clamp(this.state.partner.bond + 1, 0, 100);
+      const found = countSecrets(this.state.flags, region);
+      const lines = [secret.text, `Écho enfoui recueilli · ${found}/5 dans cette région · ${countSecrets(this.state.flags)}/${SECRET_COUNT} au total. +20 crédits, +1 lien.`];
+      if (found === 5) {
+        this.state.credits += 80; this.state.inventory.stimulant += 1;
+        lines.push('Les cinq échos de la région se répondent enfin. +80 crédits et un stimulant de veille.');
+      }
+      this.audio.play('discovery'); this.spawnParticles(secret.x, secret.y, accent, 26, 90);
+      this.saveGame(false);
+      this.showDialogue(secret.title.toUpperCase(), lines, () => DOM.canvas.focus());
     }
 
     tryMove(dx, dy) {
@@ -2311,6 +2272,7 @@ import {
         if (map.shard && shardReady && !this.state.flags[shardFlag]) {
           list.push({ type: 'shard', id: shardFlag, x: map.shard.x, y: map.shard.y, range: 48, label: `Recueillir : ${map.shard.name}`, data: map.shard });
         }
+        if (this.isSecretVisible(map.id)) list.push({ type: 'secret', id: secretFlag(map.id), x: SECTOR_SECRETS[map.id].x, y: SECTOR_SECRETS[map.id].y, range: SECRET_RADIUS, label: 'Recueillir l’écho enfoui' });
         for (const resident of Object.values(RESIDENTS)) {
           if (resident.map !== map.id || this.state.recruited.includes(resident.id)) continue;
           list.push({ type: 'resident', id: resident.id, x: resident.x, y: resident.y, range: 62, label: `Parler à ${resident.name}`, data: resident });
@@ -2402,6 +2364,8 @@ import {
         this.startBattle(this.makeEnemy(entity.data));
       } else if (entity.type === 'shard') {
         this.collectShard(entity.data);
+      } else if (entity.type === 'secret') {
+        this.collectSecret(this.state.map);
       } else if (entity.type === 'boss') {
         this.startFinalBattle();
       }
@@ -2429,13 +2393,16 @@ import {
         this.audio.play('discovery');
       }
       this.state.sectorVisits[resolvedTarget] = Number(this.state.sectorVisits[resolvedTarget] || 0) + 1;
-      this.partnerTrail = Array.from({ length: 18 }, () => ({ x: this.state.player.x, y: this.state.player.y + 22 }));
+      this.partnerTrail = Array.from({ length: 18 }, () => ({ x: this.state.player.x - 26, y: this.state.player.y + 6 }));
       this.advanceTime(timeCost);
       this.nearestInteractable = null;
       this.updatePrompt(null);
+      this.resetMechanics();
       const map = MAPS[resolvedTarget];
-      const sectorLabel = map.region ? ` · Secteur ${map.sectorIndex}/${map.sectorCount}` : '';
-      this.toast(`${map.name}${sectorLabel}`, 2200);
+      const sectorLabel = map.region ? `${map.regionName} · Secteur ${map.sectorIndex}/${map.sectorCount}` : 'Point de reconstruction';
+      this.camera = null;
+      this.arrival = { time: 0, title: map.name, subtitle: sectorLabel, line: map.ambience || '' };
+      this.announce(`${map.name}. ${sectorLabel}`);
       this.saveGame(false);
       if (map.region && !this.state.flags.expeditionTutorialSeen) {
         this.state.flags.expeditionTutorialSeen = true;
@@ -2697,7 +2664,7 @@ import {
 
     getPatrolPosition(patrol) {
       if (!Array.isArray(patrol?.path) || patrol.path.length < 2 || this.getAccessibilitySettings().reducedMotion) {
-        return { x: patrol.x, y: patrol.y };
+        return { x: patrol.x, y: patrol.y, facing: 1 };
       }
       const seed = [...patrol.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) * .013;
       const cursor = (this.elapsed * .13 + seed) % patrol.path.length;
@@ -2707,6 +2674,7 @@ import {
       return {
         x: lerp(patrol.path[index].x, patrol.path[nextIndex].x, amount),
         y: lerp(patrol.path[index].y, patrol.path[nextIndex].y, amount),
+        facing: patrol.path[nextIndex].x >= patrol.path[index].x ? 1 : -1,
       };
     }
 
@@ -3415,6 +3383,7 @@ import {
         ${this.renderForecast(mapInfo)}
         <section class="expedition-journal" aria-label="Carnet de route des expéditions">
           <h3>CARNET DE ROUTE</h3>
+          <p><strong>Échos enfouis : ${countSecrets(this.state.flags)}/${SECRET_COUNT}</strong> · un par secteur, toujours en retrait de la route. Les structures abritent des rafales des Friches, les corolles de la Ruche projettent au-delà des racines, trois veilleuses révèlent ceux de la Cathédrale, et la vapeur de la Fonderie prévient avant de jaillir.</p>
           <p>Chaque région se traverse en cinq secteurs. Les lieux se révèlent à votre passage ; les victoires distinctes ouvrent les sceaux. Un raccourci ouvert reste disponible pour le retour.</p>
           ${mapInfo.filter((map) => map.id !== 'void' && map.unlocked).map((map) => this.renderExpeditionAtlas(map.id, currentRegion === map.id)).join('')}
         </section>
@@ -4181,10 +4150,16 @@ import {
     updateBattle(dt, gamepad) {
       if (!this.battle) return;
       const b = this.battle;
-      b.allyLunge = Math.max(0, b.allyLunge - dt * 3.8);
-      b.enemyLunge = Math.max(0, b.enemyLunge - dt * 3.8);
-      b.hitAlly = Math.max(0, b.hitAlly - dt * 4.5);
-      b.hitEnemy = Math.max(0, b.hitEnemy - dt * 4.5);
+      // Arrêt sur impact : quelques images figées donnent leur poids aux coups.
+      if (b.hitStop > 0) { b.hitStop -= dt; this.updateBattleUi(); return; }
+      const reducedMotion = this.getAccessibilitySettings().reducedMotion;
+      for (const [lunge, hit] of [['allyLunge', 'hitEnemy'], ['enemyLunge', 'hitAlly']]) {
+        const before = b[lunge];
+        b[lunge] = Math.max(0, before - dt * 2.4);
+        if (before > IMPACT && b[lunge] <= IMPACT && b[hit] > 0 && !reducedMotion) b.hitStop = .07;
+        if (b[lunge] <= IMPACT) b[hit] = Math.max(0, b[hit] - dt * 3.6);
+      }
+      b.effects = (b.effects || []).filter((effect) => (effect.age += dt) < 1.25);
       b.skillBurst = Math.max(0, b.skillBurst - dt * 2.8);
 
       if (b.phase === 'player') {
@@ -4229,6 +4204,11 @@ import {
       this.battle.sync = clamp(this.battle.sync + amount * multiplier, 0, 100);
     }
 
+    /** Effet visuel d'un échange : `side` désigne la cible. N'influe jamais sur les règles. */
+    pushBattleEffect(side, options) {
+      this.battle.effects = [...(this.battle.effects || []), { side, age: 0, ...options }];
+    }
+
     battleCommand(command) {
       const b = this.battle;
       if (!b || b.phase !== 'player' || b.ended) return;
@@ -4255,7 +4235,8 @@ import {
           battle: b,
           damage: strike.amount + bondBonus,
         });
-        b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1;
+        b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1; b.allyRanged = true;
+        this.pushBattleEffect('enemy', { text: resolution.damage, critical: true, ranged: true, unison: true, color: form?.color || '#8de7ff' });
         this.flash = .8; this.shake = .8; this.audio.play('evolution');
         this.spawnParticles(480, 250, form?.color || '#8de7ff', 58, 210);
         this.setBattleLog(`${resolution.variant.name} : ${p.name} et son Gardien infligent ${resolution.damage} dégâts et réaccordent leur lien.`);
@@ -4270,7 +4251,7 @@ import {
         p.mp = clamp(p.mp + 7 + Math.floor(p.spirit * .08), 0, p.maxMp);
         b.focus = clamp(b.focus + 1, 0, 2);
         this.gainBattleSync(25);
-        this.audio.play('heal');
+        this.audio.play('heal'); this.pushBattleEffect('ally', { text: 'LIEN RENFORCÉ', support: true, color: '#b9fff2' });
         this.setBattleLog(`${p.name} comprend ton intention. Le prochain ordre sera plus fiable.`);
         this.afterPlayerAction();
         return;
@@ -4288,6 +4269,7 @@ import {
           return;
         }
         this.gainBattleSync(6);
+        this.pushBattleEffect('ally', { text: 'SOIN', support: true, color: '#8bf0b2' });
         this.setBattleLog('Le lien transmet le soin sans interrompre le combat.');
         this.afterPlayerAction();
         return;
@@ -4302,7 +4284,8 @@ import {
           const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
           const damage = this.calculateDamage(p, b.enemy, .72, false, enemyWasGuarding);
           const damageResult = resolveFinalBossDamage(b.enemy, damage.amount);
-          b.allyLunge = 1; b.hitEnemy = 1; this.shake = .25; this.audio.play('hit');
+          b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = .25; this.audio.play('hit');
+          this.pushBattleEffect('enemy', { text: damage.amount, color: form.color });
           this.gainBattleSync(5);
           this.setBattleLog(`${p.name} ignore l’ordre mais improvise une attaque : ${damage.amount} dégâts.`);
           if (this.handleEnemyDamageResult(damageResult)) return;
@@ -4321,7 +4304,8 @@ import {
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
         const damage = this.calculateDamage(p, b.enemy, 1.0, false, enemyWasGuarding);
         damageResult = resolveFinalBossDamage(b.enemy, damage.amount);
-        b.allyLunge = 1; b.hitEnemy = 1; this.shake = damage.critical ? .5 : .25; this.audio.play('hit');
+        b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = damage.critical ? .5 : .25; this.audio.play('hit');
+        this.pushBattleEffect('enemy', { text: damage.amount, critical: damage.critical, color: form.color });
         this.spawnParticles(690, 245, form.color, damage.critical ? 24 : 12, 105);
         this.gainBattleSync(damage.critical ? 18 : 13);
         this.setBattleLog(`${p.name} frappe : ${damage.amount} dégâts${damage.critical ? ' — COUP CRITIQUE !' : ''}`);
@@ -4352,7 +4336,8 @@ import {
           damage: damage.amount,
         });
         damageResult = resolution.damageResult;
-        b.allyLunge = .65; b.hitEnemy = 1; b.skillBurst = 1; this.shake = .45; this.audio.play('skill');
+        b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1; b.allyRanged = true; this.shake = .45;
+        this.pushBattleEffect('enemy', { text: resolution.damage, critical: damage.critical, ranged: true, color: form.color }); this.audio.play('skill');
         this.spawnParticles(685, 240, form.color, 30, 150);
         this.gainBattleSync(profile.syncGain + (damage.critical ? 5 : 0));
         const effectNotes = [];
@@ -4366,7 +4351,7 @@ import {
       } else if (command === 'guard') {
         b.allyGuard = true;
         p.mp = clamp(p.mp + 5, 0, p.maxMp);
-        this.gainBattleSync(10);
+        this.gainBattleSync(10); this.pushBattleEffect('ally', { text: 'EN GARDE', support: true, color: form.color });
         this.setBattleLog(`${p.name} se place entre toi et l’ennemi. Défense renforcée.`);
       }
 
@@ -4434,6 +4419,7 @@ import {
         this.setBattleLog(`${e.name} attaque : ${damage.amount} dégâts${damage.critical ? ' critiques' : ''}.`);
       }
       p.hp = clamp(p.hp - damage.amount, 0, p.maxHp);
+      b.enemyRanged = useSpecial; this.pushBattleEffect('ally', { text: damage.amount, critical: damage.critical, ranged: useSpecial, color: e.color });
       b.enemyLunge = 1; b.hitAlly = 1; this.shake = damage.critical ? .55 : .28;
       this.spawnParticles(270, 270, e.color, damage.critical ? 24 : 12, 105);
       this.gainBattleSync(damage.critical ? 14 : 9);
@@ -4476,6 +4462,7 @@ import {
       DOM.battleAllyStatus.textContent = b.allyGuard ? `EN GARDE · SYNCHRO ${Math.floor(b.sync)}%` : p.fatigue > 85 ? `ÉPUISÉ · SYNCHRO ${Math.floor(b.sync)}%` : `PV ${Math.ceil(p.hp)}/${p.maxHp} · PE ${Math.ceil(p.mp)}/${p.maxMp} · SYNCHRO ${Math.floor(b.sync)}%`;
       DOM.battleEnemyName.textContent = `${b.enemy.name} · NIV. ${b.enemy.level}`;
       DOM.battleEnemyHp.style.width = pct(b.enemy.hp, b.enemy.maxHp);
+      for (const bar of [DOM.battleAllyHp, DOM.battleEnemyHp]) bar.parentElement?.style.setProperty('--hp', bar.style.width);
       DOM.battleEnemyStatus.textContent = b.enemyGuard ? 'EN GARDE' : b.enemy.final && b.enemy.phaseTwo ? 'PHASE D’ANNULATION' : 'HOSTILE';
       DOM.battleCommands.querySelectorAll('button').forEach((button, index) => {
         const syncCommand = button.dataset.command === 'sync';
@@ -4822,6 +4809,7 @@ import {
       ctx = decal.getContext('2d');
       ctx.setTransform(2, 0, 0, 2, 0, 0);
       this.drawSectorIdentity(map);
+      this.drawTrails(map);
       this.renderMapGeometry(map);
       for (const site of sites) {
         if (!site.built) continue;
@@ -4829,6 +4817,25 @@ import {
       }
       ctx = previous;
       this.gpu.setMap({ theme: map.theme, accent: map.accent }, this.terrain, decal);
+    }
+
+    /** Sentiers usés entre les passages : la route principale se lit sans interface. */
+    drawTrails(map) {
+      const doors = map.openings || [];
+      if (doors.length < 2) return;
+      const inside = ({ x, y }) => ({ x: clamp(x, 40, W - 40), y: clamp(y, 88, H - 30) });
+      const [hub, ...others] = [...doors].map(inside).sort((a, b) => b.y - a.y);
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const door of others) {
+        const route = findTrail(hub, door, map.obstacles || []);
+        if (route.length < 3) continue;
+        for (const [width, alpha] of [[46, .05], [32, .07], [17, .09]]) {
+          ctx.strokeStyle = `rgba(255,226,190,${alpha})`; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(route[0].x, route[0].y);
+          for (let index = 1; index < route.length - 1; index += 1) ctx.quadraticCurveTo(route[index].x, route[index].y, (route[index].x + route[index + 1].x) / 2, (route[index].y + route[index + 1].y) / 2);
+          ctx.lineTo(route.at(-1).x, route.at(-1).y); ctx.stroke();
+        }
+      }
+      ctx.restore();
     }
 
     collectLights(map) {
@@ -4848,8 +4855,17 @@ import {
           if (obstacle.kind === 'molten-channel' || obstacle.kind === 'smelter') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 190, '#ff7a2c', 1.5, 20);
           else if (obstacle.kind === 'sap-pool' || obstacle.kind === 'nerve-node') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 150, map.accent, .7, 20);
         }
+        const mechanic = SECTOR_MECHANICS[map.id];
+        if (mechanic?.type === 'lanterns') mechanic.points.forEach((point, index) => { if (this.litLanterns.has(index)) add(point.x, point.y - 8, 165, '#ffb969', 1.5, 34); });
+        if (mechanic?.type === 'vents') mechanic.points.forEach((point, index) => { const cycle = getVentCycle(this.terrainClock, index); if (cycle.phase !== 'rest') add(point.x, point.y, 100, '#ff8a3c', cycle.phase === 'active' ? 1.6 : cycle.amount, 14); });
+        if (this.isSecretVisible(map.id)) add(SECTOR_SECRETS[map.id].x, SECTOR_SECRETS[map.id].y, 90, map.accent, .9, 18);
         for (const event of map.events || []) if (!this.state.flags[event.onceFlag]) add(event.trigger.x, event.trigger.y, 95, map.accent, .7);
       }
+      // Chaque lumière coûte à chaque pixel : seulement les huit lampes les plus proches, et dès que le jour baisse.
+      const { x: px, y: py } = this.state.player;
+      (night < .08 ? [] : this.scenery || []).filter(({ kind }) => SCENERY_LIGHTS[kind]).sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py)).slice(0, clamp(24 - lights.length, 0, 8)).forEach((prop) => {
+        const [color, radius] = SCENERY_LIGHTS[prop.kind]; add(prop.x, prop.y - 12, radius, color, .1 + night * 1.05, 26);
+      });
       return lights;
     }
 
@@ -4879,19 +4895,20 @@ import {
       return drops;
     }
 
-    prepareSurface(target) {
+    prepareSurface(target, camera = false) {
       target.ctx.setTransform(1, 0, 0, 1, 0, 0);
       target.ctx.clearRect(0, 0, target.canvas.width, target.canvas.height);
       target.ctx.setTransform(target.canvas.width / W, 0, 0, target.canvas.height / H, 0, 0);
+      if (camera) this.applyCamera(target.ctx);
     }
 
     renderAdvanced(shakeX, shakeY) {
       const { gpu } = this;
       gpu.resize(Math.max(this.gpuCanvas.clientWidth, this.gpuCanvas.clientHeight * W / H), this.gpuCanvas.clientHeight, window.devicePixelRatio || 1);
-      this.prepareSurface(gpu.sprites);
-      this.prepareSurface(gpu.mirror);
       const settings = this.getAccessibilitySettings();
       const inWorld = Boolean(this.state) && ['world', 'ending', 'cycle-select'].includes(this.mode);
+      this.prepareSurface(gpu.sprites, inWorld);
+      this.prepareSurface(gpu.mirror, inWorld);
       const inBattle = Boolean(this.state && this.battle) && this.mode === 'battle';
       const map = inWorld || inBattle ? MAPS[this.state.map] || MAPS.city : MAPS.city;
       // Titre : crépuscule fixe, quelle que soit la dernière partie.
@@ -4901,16 +4918,20 @@ import {
         time: this.elapsed, dt: settings.reducedMotion ? 0 : this.renderDelta || 0, wind: this.wind, lightning: this.lightning,
         theme: map.theme, accent: map.accent, shake: [shakeX, shakeY], highContrast: settings.highContrast,
         atmosphere: deriveAtmosphere(map.theme, getSun(minutes), weather, settings), lights: [], drops: [], view: 'vista',
+        camera: inWorld ? this.camera : null,
       };
       ctx = gpu.sprites.ctx;
       try {
         if (inWorld) {
           this.prepareTerrain(map);
+          this.applyGust(frame.atmosphere);
+          uiCtx.save(); this.applyCamera(uiCtx);
           this.renderWorldEntities(map);
+          uiCtx.restore();
           frame.view = 'world';
           frame.lights = this.collectLights(map);
           frame.drops = frame.dt ? this.collectDrops(map, frame.atmosphere.rain) : [];
-          if (map.region) this.renderSectorProgress(map);
+          this.renderWorldOverlay(map);
         } else if (inBattle) {
           this.renderBattleActors();
           frame.stage = [480, 344, 390, 98];
@@ -4929,7 +4950,7 @@ import {
     }
 
     renderTitleGuardian() {
-      const draw = () => drawMonster(ctx, 716, 318, 1.7, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
+      const draw = () => drawCreature(ctx, 716, 318, 1.7, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
       this.drawMirrored(424, draw);
       draw();
     }
@@ -4965,6 +4986,8 @@ import {
       if (DOM.canvas.width !== width) { DOM.canvas.width = width; DOM.canvas.height = Math.round(H * pixels); }
       uiCtx.setTransform(width / W, 0, 0, width / W, 0, 0);
       if (this.gpu) uiCtx.clearRect(0, 0, W, H);
+      this.viewWindow = { x: (W - visible) * viewX / 100, w: visible };
+      this.updateCamera(visible);
       ctx.save();
       const motionScale = this.getAccessibilitySettings().reducedMotion ? 0 : 1;
       const shakeX = this.shake > 0 ? rand(-6, 6) * this.shake * motionScale : 0;
@@ -4984,7 +5007,7 @@ import {
       } else {
         this.renderTitleBackdrop();
       }
-      if (!this.gpu) this.renderParticles();
+      if (!this.gpu && this.mode !== 'world' && this.mode !== 'ending') this.renderParticles();
       ctx.restore();
 
       if (this.flash > 0) {
@@ -4995,6 +5018,27 @@ import {
         ctx.fillStyle = hexToRgba(this.fadeColor || '#050711', clamp(this.fade, 0, 1));
         ctx.fillRect(0, 0, W, H);
       }
+    }
+
+    /** Plan large à l'arrivée, puis cadrage rapproché qui devance légèrement la course. */
+    updateCamera(visible) {
+      if (!this.state || !['world', 'ending', 'cycle-select'].includes(this.mode)) return;
+      const { player } = this.state; const reducedMotion = this.getAccessibilitySettings().reducedMotion;
+      const dt = this.renderDelta || 1 / 60;
+      const close = visible < W * .75 ? 1 : 1.5;
+      const intro = reducedMotion || !this.arrival ? 1 : clamp((this.arrival.time - .9) / 1.5, 0, 1);
+      const zoom = lerp(1, close, smooth01(intro));
+      const ahead = { left: [-34, 0], right: [34, 0], up: [0, -24], down: [0, 24] }[player.facing] || [0, 0];
+      const x = player.x + ahead[0] * this.walk; const y = player.y + ahead[1] * this.walk - 14;
+      const previous = this.camera;
+      const ease = reducedMotion || !previous ? 1 : 1 - Math.exp(-dt * 5.5);
+      const focusX = previous ? lerp(previous.focusX, x, ease) : x; const focusY = previous ? lerp(previous.focusY, y, ease) : y;
+      this.camera = { focusX, focusY, zoom, x: clamp(focusX - W / zoom / 2, 0, W - W / zoom), y: clamp(focusY - H / zoom / 2, 0, H - H / zoom) };
+    }
+
+    applyCamera(target) {
+      const { x, y, zoom } = this.camera;
+      target.scale(zoom, zoom); target.translate(-x, -y);
     }
 
     renderTitleBackdrop() {
@@ -5015,22 +5059,29 @@ import {
         ctx.fillStyle = `rgba(175,224,255,${.08 + particle.z * .12})`;
         ctx.fillRect(x, y, Math.max(1, particle.z * 2), Math.max(1, particle.z * 2));
       }
-      drawMonster(ctx, W / 2, H / 2 + 18, 1.45, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
+      drawCreature(ctx, W / 2, H / 2 + 18, 1.45, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
     }
 
     renderWorld() {
       const map = MAPS[this.state.map] || MAPS.city;
+      ctx.save();
+      this.applyCamera(ctx);
       this.renderMapBackground(map);
       this.renderMapGeometry(map);
       this.renderWorldEntities(map);
+      this.renderParticles();
       this.renderAmbientParticles(map);
       this.renderDayNight(map);
-      if (map.region) this.renderSectorProgress(map);
+      ctx.restore();
+      this.renderWorldOverlay(map);
     }
 
     renderWorldEntities(map) {
       const drawables = [];
       if (this.gpu) this.addOccluders(map, drawables);
+      const moving = this.getAccessibilitySettings().reducedMotion ? 0 : .8;
+      this.drawMechanics(map, drawables);
+      this.addScenery(map, drawables);
       if (map.id === 'city') {
         drawables.push({ y: 20, foot: null, draw: () => this.drawCityProjectEffects() });
         drawables.push({ y: 300, foot: 318, draw: () => this.drawCore() });
@@ -5042,7 +5093,7 @@ import {
           drawables.push({ y: building.y + building.h, foot: null, draw: () => this.drawBuilding(building, resident) });
           const spot = getGatheringSpot(index, this.state.timeMinutes, this.state.recruited.length)
             || { x: building.x + building.w / 2, y: building.y + building.h + 23 };
-          drawables.push({ y: spot.y, draw: () => drawMonster(ctx, spot.x, spot.y, .43, resident.style, resident.color, spot.x > 480 ? -1 : 1, 1, this.elapsed) });
+          drawables.push({ y: spot.y, draw: () => drawCreature(ctx, spot.x, spot.y, .43, resident.style, resident.color, spot.x > 480 ? -1 : 1, 1, this.elapsed) });
         });
       } else {
         if (map.exit) this.drawExit(map.exit, map.accent);
@@ -5075,7 +5126,7 @@ import {
             drawables.push({
               y: map.guardian.y,
               draw: () => {
-                drawMonster(ctx, map.guardian.x, map.guardian.y, .88, map.guardian.style, map.guardian.color, -1, 3, this.elapsed, { mark: true });
+                drawCreature(ctx, map.guardian.x, map.guardian.y, .88, map.guardian.style, map.guardian.color, -1, 3, this.elapsed, { mark: true });
                 this.drawEntityLabel(map.guardian.x, map.guardian.y - 68, map.guardian.name, 'GARDIEN DE L’ÉCLAT');
               },
             });
@@ -5089,7 +5140,7 @@ import {
           drawables.push({
             y: resident.y,
             draw: () => {
-              drawMonster(ctx, resident.x, resident.y, .66, resident.style, resident.color, Math.sin(this.elapsed + resident.x) > 0 ? 1 : -1, 2, this.elapsed, { mark: true });
+              drawCreature(ctx, resident.x, resident.y, .66, resident.style, resident.color, Math.sin(this.elapsed + resident.x) > 0 ? 1 : -1, 2, this.elapsed, { mark: true });
               this.drawEntityLabel(resident.x, resident.y - 52, resident.name, resident.title);
               if (this.state.flags.trackedResident === resident.id) this.drawTrackedMarker(resident.x, resident.y - 78);
             },
@@ -5098,13 +5149,22 @@ import {
         for (const patrol of map.patrols || []) {
           if (!this.isPatrolActive(patrol.id)) continue;
           const position = this.getPatrolPosition(patrol);
-          drawables.push({ y: position.y, draw: () => drawMonster(ctx, position.x, position.y, .54, patrol.style, patrol.color, Math.cos(this.elapsed + position.y) > 0 ? 1 : -1, 1, this.elapsed) });
+          const { player } = this.state; const alert = Math.hypot(player.x - position.x, player.y - position.y) < 92;
+          const facing = alert ? Math.sign(player.x - position.x) || 1 : position.facing;
+          drawables.push({
+            y: position.y,
+            draw: () => {
+              drawShadow(ctx, position.x, position.y + 17, 19, 5.5, .34);
+              drawCreature(ctx, position.x, position.y, .56, patrol.style, patrol.color, facing, patrol.level > 5 ? 2 : 1, this.elapsed, { walk: moving });
+              this.drawPatrolLabel(position, patrol, alert);
+            },
+          });
         }
         if (map.boss && !this.state.finalBossDefeated) {
           drawables.push({
             y: map.boss.y,
             draw: () => {
-              drawMonster(ctx, map.boss.x, map.boss.y, .92, map.boss.style, map.boss.color, 1, 3, this.elapsed, { mark: true });
+              drawCreature(ctx, map.boss.x, map.boss.y, 1.05, map.boss.style, map.boss.color, 1, 3, this.elapsed, { mark: true, pale: true });
               this.drawEntityLabel(map.boss.x, map.boss.y - 72, map.boss.name, 'SOURCE DU GRAND SILENCE');
             },
           });
@@ -5118,6 +5178,144 @@ import {
         entry.draw();
         if (this.gpu && entry.foot !== null) this.drawMirrored(entry.foot ?? entry.y + 16, entry.draw);
       });
+    }
+
+    addScenery(map, drawables) {
+      if (this.sceneryKey !== map.id) {
+        this.sceneryKey = map.id;
+        const buildings = map.id === 'city' ? [...Object.values(BUILDINGS), { x: 420, y: 215, w: 120, h: 120 }] : [];
+        const mechanic = SECTOR_MECHANICS[map.id];
+        const clear = [
+          ...(map.openings || []).map((point) => ({ ...point, range: 58 })),
+          ...(map.id === 'city' ? this.getCityPortals().map(({ x, y }) => ({ x, y, range: 52 })) : []),
+          ...[map.sanctuary, map.guardian, map.shard, map.boss, SECTOR_SECRETS[map.id]].filter(Boolean),
+          ...(map.events || []).map(({ trigger }) => trigger),
+          ...(mechanic?.points || mechanic?.pads || []),
+        ];
+        this.scenery = buildScenery(map, { obstacles: [...(map.obstacles || []), ...buildings], clear, waterAt: (x, y) => sampleWater(this.terrain, x, y) });
+      }
+      const { player } = this.state; const night = 1 - getSun(this.state.timeMinutes).daylight;
+      const still = this.getAccessibilitySettings().reducedMotion;
+      const { camera, viewWindow } = this; const left = Math.max(camera.x, viewWindow.x) - 40; const right = Math.min(camera.x + W / camera.zoom, viewWindow.x + viewWindow.w) + 40;
+      for (const prop of this.scenery) {
+        if (prop.x < left || prop.x > right || prop.y < camera.y - 20 || prop.y > camera.y + H / camera.zoom + 60) continue;
+        const near = Math.hypot(prop.x - player.x, prop.y - player.y - 14);
+        const push = near < 24 ? (1 - near / 24) * 9 * (Math.sign(prop.x - player.x) || 1) : 0;
+        const bend = still ? push : Math.sin(this.elapsed * 1.7 + prop.x * .025 + prop.seed * 2) * 1.8 + push + (this.gustPower || 0) * 7;
+        drawables.push({ y: prop.y - 16, foot: null, draw: () => paintProp(ctx, prop, map.accent, still ? 0 : this.elapsed, bend, night) });
+      }
+    }
+
+    /** Pendant une rafale, la poussière et les nuages accélèrent réellement. */
+    applyGust(atmosphere) {
+      const mechanic = SECTOR_MECHANICS[this.state.map];
+      const power = mechanic?.type === 'gust' ? getCycle(this.terrainClock, GUST).power : 0;
+      this.gustPower = power * (mechanic?.direction || 0);
+      if (power) atmosphere.dust = Math.max(atmosphere.dust, power * .5);
+    }
+
+    drawMechanics(map, drawables) {
+      const mechanic = SECTOR_MECHANICS[map.id];
+      if (!mechanic) return;
+      const still = this.getAccessibilitySettings().reducedMotion; const t = still ? 0 : this.elapsed;
+      const ground = (x, y, draw) => drawables.push({ y: -1000 + y, foot: null, draw: () => { ctx.save(); ctx.translate(x, y); draw(); ctx.restore(); } });
+      if (mechanic.type === 'gust') {
+        const cycle = getCycle(this.terrainClock, GUST);
+        if (cycle.phase === 'rest' || still) return;
+        const strength = cycle.phase === 'warning' ? cycle.amount * .35 : cycle.power;
+        drawables.push({ y: 2000, foot: null, draw: () => {
+          ctx.save(); ctx.lineCap = 'round';
+          for (let index = 0; index < 26; index += 1) {
+            const speed = 420 + (index * 53) % 240; const y = 84 + (index * 97) % 440; const span = 60 + (index * 31) % 90;
+            const x = ((index * 211 + t * speed) % (W + 300)) - 150; const px = mechanic.direction > 0 ? x : W - x;
+            ctx.strokeStyle = `rgba(255,226,188,${strength * (.18 + (index % 4) * .07)})`; ctx.lineWidth = 1 + index % 3 * .7;
+            ctx.beginPath(); ctx.moveTo(px, y); ctx.bezierCurveTo(px + span * .3, y - 7, px + span * .7, y + 6, px + span, y - 2); ctx.stroke();
+          }
+          ctx.restore();
+        } });
+      } else if (mechanic.type === 'pads') {
+        for (const pad of mechanic.pads) ground(pad.x, pad.y + 12, () => {
+          const pulse = .5 + .5 * Math.sin(t * 3 + pad.x);
+          ctx.scale(1, .55); ctx.fillStyle = 'rgba(8,24,20,.5)'; ctx.beginPath(); ctx.arc(0, 2, 29, 0, TAU); ctx.fill();
+          for (let ring = 0; ring < 2; ring += 1) for (let index = 0; index < 8; index += 1) {
+            const a = index * TAU / 8 + ring * .39; const length = (ring ? 17 : 28) + pulse * 2;
+            const fill = ctx.createRadialGradient(0, 0, 3, 0, 0, length); fill.addColorStop(0, '#f2ffd0'); fill.addColorStop(.5, ring ? '#9be27c' : '#4f9f62'); fill.addColorStop(1, ring ? '#d797ff' : '#245a48');
+            ctx.fillStyle = fill; ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(Math.cos(a - .42) * length * .8, Math.sin(a - .42) * length * .8, Math.cos(a) * length, Math.sin(a) * length); ctx.quadraticCurveTo(Math.cos(a + .42) * length * .8, Math.sin(a + .42) * length * .8, 0, 0); ctx.fill();
+          }
+          // Chevrons : la direction du saut se lit avant de marcher sur la corolle.
+          const angle = Math.atan2(pad.to.y - pad.y, pad.to.x - pad.x); ctx.scale(1, 1 / .55); ctx.rotate(angle); ctx.strokeStyle = `rgba(226,255,190,${.55 + pulse * .4})`; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+          for (let index = 0; index < 3; index += 1) { const x = 32 + index * 9 + pulse * 3; ctx.beginPath(); ctx.moveTo(x - 4, -5); ctx.lineTo(x, 0); ctx.lineTo(x - 4, 5); ctx.stroke(); }
+        });
+      } else if (mechanic.type === 'vents') {
+        mechanic.points.forEach((point, index) => {
+          const cycle = getVentCycle(this.terrainClock, index);
+          ground(point.x, point.y + 10, () => {
+            ctx.scale(1, .58); const rim = ctx.createLinearGradient(0, -22, 0, 22); rim.addColorStop(0, '#7c879b'); rim.addColorStop(1, '#252b3a'); ctx.fillStyle = rim; ctx.beginPath(); ctx.arc(0, 0, 25, 0, TAU); ctx.fill();
+            ctx.fillStyle = '#0b0d15'; ctx.beginPath(); ctx.arc(0, 0, 20, 0, TAU); ctx.fill();
+            const heat = cycle.phase === 'warning' ? cycle.amount : cycle.phase === 'active' ? 1 : .08; ctx.fillStyle = `rgba(255,140,60,${heat * .75})`; ctx.fill();
+            ctx.strokeStyle = '#4d576c'; ctx.lineWidth = 3; for (let bar = -2; bar < 3; bar += 1) { const half = Math.sqrt(400 - (bar * 7) ** 2); ctx.beginPath(); ctx.moveTo(bar * 7, -half); ctx.lineTo(bar * 7, half); ctx.stroke(); }
+            if (cycle.phase !== 'rest') { ctx.strokeStyle = `rgba(255,214,120,${.35 + heat * .6})`; ctx.lineWidth = 2.5; ctx.setLineDash([7, 5]); ctx.beginPath(); ctx.arc(0, 0, VENT.radius + 4, 0, TAU); ctx.stroke(); ctx.setLineDash([]); }
+          });
+          if (cycle.phase === 'rest') return;
+          drawables.push({ y: point.y + 12, foot: null, draw: () => {
+            const amount = cycle.phase === 'active' ? cycle.power : cycle.amount * .22;
+            for (let puff = 0; puff < 9; puff += 1) {
+              const k = (puff / 9 + t * 1.5) % 1; const radius = 5 + k * 17 * amount; const x = point.x + Math.sin(puff * 4.1 + t * 5) * k * 9; const y = point.y + 8 - k * 86 * amount;
+              const steam = ctx.createRadialGradient(x, y, 0, x, y, radius); steam.addColorStop(0, `rgba(255,246,232,${.42 * (1 - k)})`); steam.addColorStop(1, 'rgba(255,214,170,0)'); ctx.fillStyle = steam; ctx.beginPath(); ctx.arc(x, y, radius, 0, TAU); ctx.fill();
+            }
+          } });
+        });
+      } else if (mechanic.type === 'lanterns') {
+        mechanic.points.forEach((point, index) => {
+          const lit = this.litLanterns.has(index);
+          drawables.push({ y: point.y, draw: () => {
+            ctx.save(); ctx.translate(point.x, point.y + 14); drawShadow(ctx, 0, 0, 13, 4, .34);
+            const stone = ctx.createLinearGradient(0, -36, 0, 0); stone.addColorStop(0, '#dfe5f4'); stone.addColorStop(1, '#4a5269'); ctx.fillStyle = stone;
+            ctx.fillRect(-9, -5, 18, 5); ctx.fillRect(-3.5, -18, 7, 14); ctx.fillRect(-8, -21, 16, 4); ctx.beginPath(); ctx.moveTo(-12, -33); ctx.quadraticCurveTo(0, -46, 12, -33); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = lit ? '#ffd58a' : '#141a2a'; ctx.fillRect(-6, -33, 12, 12);
+            if (lit) { ctx.fillStyle = '#ff9d3c'; ctx.beginPath(); ctx.ellipse(0, -26, 2.6, 5 + Math.sin(t * 9 + index) * .9, 0, 0, TAU); ctx.fill(); }
+            ctx.fillStyle = '#3d4459'; ctx.fillRect(-7.5, -33, 1.8, 12); ctx.fillRect(5.7, -33, 1.8, 12); ctx.restore();
+          } });
+        });
+      }
+      if (this.isSecretVisible(map.id)) {
+        const secret = SECTOR_SECRETS[map.id];
+        drawables.push({ y: secret.y, draw: () => {
+          ctx.save(); ctx.translate(secret.x, secret.y);
+          const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, 24); halo.addColorStop(0, hexToRgba(map.accent, .6)); halo.addColorStop(1, hexToRgba(map.accent, 0)); ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(0, 0, 24, 0, TAU); ctx.fill();
+          for (let index = 0; index < 3; index += 1) { ctx.strokeStyle = hexToRgba('#ffffff', .75 - index * .2); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(0, Math.sin(t * 2) * 2, 5 + index * 4.4, t * (1.2 - index * .5), t * (1.2 - index * .5) + 4.3); ctx.stroke(); }
+          ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(0, Math.sin(t * 2) * 2, 2.8, 0, TAU); ctx.fill(); ctx.restore();
+        } });
+      }
+    }
+
+    drawPatrolLabel(position, patrol, alert) {
+      if (this.mirrorPass || !alert) return;
+      const y = position.y - 40;
+      uiCtx.save(); uiCtx.textAlign = 'center'; uiCtx.font = '800 7px system-ui';
+      const text = `NIV. ${patrol.level}`; uiCtx.fillStyle = 'rgba(5,8,16,.82)'; roundRect(uiCtx, position.x - 18, y - 8, 36, 12, 6); uiCtx.fill();
+      uiCtx.fillStyle = '#ffd0a8'; uiCtx.fillText(text, position.x, y + .6);
+      uiCtx.fillStyle = '#ffc975'; uiCtx.font = '900 13px system-ui'; uiCtx.fillText('!', position.x, y - 11); uiCtx.restore();
+    }
+
+    renderWorldOverlay(map) {
+      if (this.mode !== 'world') return;
+      if (map.region) this.renderSectorProgress(map);
+      if (this.arrival) this.renderArrival();
+    }
+
+    /** Carton d'arrivée : le lieu, sa position dans l'expédition et son ambiance. */
+    renderArrival() {
+      const { arrival } = this; arrival.time += this.renderDelta || 1 / 60;
+      if (arrival.time > 4.4) { if (arrival.time > 5) this.arrival = null; return; }
+      const alpha = Math.min(1, arrival.time / .5, (4.4 - arrival.time) / .8); const { x, w } = this.viewWindow; const cx = x + w / 2;
+      uiCtx.save(); uiCtx.globalAlpha = alpha; uiCtx.textAlign = 'center';
+      const band = uiCtx.createLinearGradient(x, 0, x + w, 0); band.addColorStop(0, 'rgba(4,7,15,0)'); band.addColorStop(.5, 'rgba(4,7,15,.72)'); band.addColorStop(1, 'rgba(4,7,15,0)');
+      uiCtx.fillStyle = band; uiCtx.fillRect(x, 168, w, 78);
+      uiCtx.fillStyle = MAPS[this.state.map].accent || '#8de7ff'; uiCtx.font = `700 ${w < 500 ? 8 : 9}px system-ui`; uiCtx.fillText(arrival.subtitle.toUpperCase(), cx, 187);
+      const size = Math.min(26, w / Math.max(9, arrival.title.length) * 1.35); uiCtx.fillStyle = '#ffffff'; uiCtx.font = `800 ${size}px system-ui`; uiCtx.fillText(arrival.title, cx, 214);
+      if (arrival.line && w > 500) { uiCtx.fillStyle = '#cbd6e6'; uiCtx.font = 'italic 500 11px system-ui'; uiCtx.fillText(arrival.line, cx, 234); }
+      uiCtx.restore();
     }
 
     /** Efface la partie des créatures située derrière un volume plus haut qu'elles. */
@@ -5657,12 +5855,21 @@ import {
     }
 
     drawExit(exit, color) {
-      ctx.save();
-      const x = exit.x + exit.w / 2; const y = exit.y + exit.h / 2;
-      ctx.fillStyle = 'rgba(4,7,12,.78)'; ctx.strokeStyle = hexToRgba(color, .45);
-      roundRect(ctx, exit.x, exit.y, exit.w, exit.h, 8); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = color; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(x - 22, y); ctx.lineTo(x + 15, y); ctx.moveTo(x + 7, y - 8); ctx.lineTo(x + 16, y); ctx.lineTo(x + 7, y + 8); ctx.stroke();
+      this.drawPassage(exit.x + exit.w / 2, exit.y + exit.h / 2, 'down', color, 1);
+    }
+
+    /** Seuil de lumière : voile montant et chevrons qui filent vers la sortie. */
+    drawPassage(x, y, facing, color, power) {
+      if (this.mirrorPass) return;
+      const t = this.elapsed; const outward = { up: -Math.PI / 2, down: Math.PI / 2, left: Math.PI, right: 0 }[facing] ?? -Math.PI / 2;
+      ctx.save(); ctx.translate(x, y);
+      const pool = ctx.createRadialGradient(0, 0, 0, 0, 0, 46); pool.addColorStop(0, hexToRgba(color, .5 * power)); pool.addColorStop(1, hexToRgba(color, 0));
+      ctx.save(); ctx.scale(1, .55); ctx.fillStyle = pool; ctx.beginPath(); ctx.arc(0, 0, 46, 0, TAU); ctx.fill(); ctx.restore();
+      ctx.rotate(outward); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (let index = 0; index < 3; index += 1) {
+        const k = (t * .8 * power + index / 3) % 1; const px = -20 + k * 40; const alpha = Math.sin(Math.PI * k) * (.35 + .65 * power);
+        ctx.strokeStyle = hexToRgba(power < 1 ? '#9aa4b8' : '#ffffff', alpha); ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(px - 6, -10); ctx.lineTo(px + 4, 0); ctx.lineTo(px - 6, 10); ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -5670,26 +5877,14 @@ import {
       const marker = transition.marker || transition.from;
       const available = Boolean(transition.available);
       const activeColor = transition.canActivate ? '#ffc975' : available ? color : '#6f788c';
-      ctx.save();
-      ctx.translate(marker.x, marker.y);
-      ctx.strokeStyle = activeColor;
-      ctx.fillStyle = hexToRgba(activeColor, available || transition.canActivate ? .14 : .045);
-      ctx.lineWidth = transition.kind === 'shortcut' ? 3 : 2;
-      ctx.shadowBlur = available || transition.canActivate ? 14 : 0;
-      ctx.shadowColor = activeColor;
-      ctx.beginPath();
-      if (transition.kind === 'shortcut') {
-        ctx.arc(0, 0, 21, 0, TAU);
-      } else {
-        ctx.rect(-26, -15, 52, 30);
+      this.drawPassage(marker.x, marker.y, marker.x < 100 ? 'left' : marker.x > W - 100 ? 'right' : marker.y < 100 ? 'up' : 'down', activeColor, available || transition.canActivate ? 1 : .3);
+      ctx.save(); ctx.translate(marker.x, marker.y);
+      if (transition.kind === 'shortcut' || !available) {
+        // Raccourci : poulie dorée. Passage scellé : cadenas de pierre.
+        ctx.strokeStyle = activeColor; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(0, 0, 21, 0, TAU); ctx.stroke();
+        ctx.setLineDash([5, 6]); ctx.beginPath(); ctx.arc(0, 0, 26, this.elapsed * .5, this.elapsed * .5 + TAU); ctx.stroke(); ctx.setLineDash([]);
       }
-      ctx.fill(); ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.rotate(marker.facing === 'right' ? 0 : marker.facing === 'down' ? Math.PI / 2 : marker.facing === 'left' ? Math.PI : -Math.PI / 2);
-      ctx.beginPath();
-      ctx.moveTo(-11, 0); ctx.lineTo(11, 0);
-      ctx.moveTo(4, -7); ctx.lineTo(12, 0); ctx.lineTo(4, 7);
-      ctx.stroke();
+      if (!available && !transition.canActivate) { ctx.fillStyle = '#cfd6e4'; roundRect(ctx, -7, -3, 14, 11, 2.5); ctx.fill(); ctx.strokeStyle = '#cfd6e4'; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(0, -4, 4.6, Math.PI, TAU); ctx.stroke(); ctx.fillStyle = '#232a3a'; ctx.fillRect(-1.2, 1, 2.4, 4); }
       ctx.restore();
       if (transition.tracked) this.drawTrackedMarker(marker.x, marker.y - 27);
     }
@@ -5754,17 +5949,37 @@ import {
       ctx.restore();
     }
 
+    /** Mini-carte : passages, objectifs et relief, pour compenser le cadrage rapproché. */
+    renderMinimap(map) {
+      const w = 122; const h = 69; const scale = w / W; const narrow = this.viewWindow.w < 500;
+      const x = this.viewWindow.x + (narrow ? 8 : this.viewWindow.w - w - 24); const y = narrow ? 134 : 91;
+      const dot = (px, py, color, radius = 2.2) => { uiCtx.fillStyle = color; uiCtx.beginPath(); uiCtx.arc(x + px * scale, y + py * scale, radius, 0, TAU); uiCtx.fill(); };
+      uiCtx.save();
+      uiCtx.fillStyle = 'rgba(5,8,16,.72)'; uiCtx.strokeStyle = hexToRgba(map.accent, .3); uiCtx.lineWidth = 1;
+      roundRect(uiCtx, x, y, w, h, 6); uiCtx.fill(); uiCtx.stroke();
+      for (const obstacle of map.obstacles || []) { uiCtx.fillStyle = isSolid(obstacle.kind) ? 'rgba(178,192,214,.42)' : 'rgba(92,150,190,.38)'; uiCtx.fillRect(x + obstacle.x * scale, y + obstacle.y * scale, obstacle.w * scale, obstacle.h * scale); }
+      const tracked = this.getTrackedTransitionId(map.region, map.id);
+      for (const transition of getSectorTransitions(map.region, map.id, this.state)) { const { from } = transition; dot(clamp(from.x, 14, W - 14), clamp(from.y, 20, H - 20), transition.connectionId === tracked ? '#ffc975' : this.getTransitionStatus(transition, map.region).available ? '#8bf0b2' : '#ff7d8e', transition.connectionId === tracked ? 3 : 2); }
+      if (map.sanctuary) dot(map.sanctuary.x, map.sanctuary.y, '#8de7ff');
+      for (const patrol of map.patrols || []) if (this.isPatrolActive(patrol.id)) { const position = this.getPatrolPosition(patrol); dot(position.x, position.y, '#ff9f7a', 1.6); }
+      for (const resident of Object.values(RESIDENTS)) if (resident.map === map.id && !this.state.recruited.includes(resident.id)) dot(resident.x, resident.y, '#d9b8ff');
+      if (map.guardian && !this.state.flags[map.guardian.defeatFlag]) dot(map.guardian.x, map.guardian.y, '#ff5277', 3);
+      dot(this.state.player.x, this.state.player.y, '#ffffff', 2.6);
+      uiCtx.restore();
+    }
+
     renderSectorProgress(map) {
       const progress = this.getRegionProgress(map.region);
       const layout = WORLD_LAYOUTS[map.region];
       if (!layout) return;
-      const x = 24; const y = 91;
+      const x = this.viewWindow.x + (this.viewWindow.w < 500 ? 8 : 24); const y = 91;
+      this.renderMinimap(map);
       uiCtx.save();
       uiCtx.fillStyle = 'rgba(5,8,16,.78)';
       uiCtx.strokeStyle = hexToRgba(map.accent, .28);
       roundRect(uiCtx, x, y, 216, 36, 6); uiCtx.fill(); uiCtx.stroke();
       uiCtx.fillStyle = '#b9c6d8'; uiCtx.font = '700 8px system-ui'; uiCtx.textAlign = 'left';
-      uiCtx.fillText(`EXPÉDITION · ${progress.discovered}/${progress.total} SECTEURS`, x + 10, y + 12);
+      uiCtx.fillText(`EXPÉDITION ${progress.discovered}/${progress.total} · ÉCHOS ${countSecrets(this.state.flags, map.region)}/5`, x + 10, y + 12);
       layout.mainPath.forEach((sectorId, index) => {
         const discovered = this.state.discoveredSectors.includes(sectorId);
         const current = sectorId === map.id;
@@ -5795,31 +6010,28 @@ import {
 
     drawPlayer(x, y) {
       const facing = this.state.player.facing;
-      const side = facing === 'left' ? -1 : 1;
-      const bob = Math.sin(this.elapsed * 7) * .9;
-      drawShadow(ctx, x, y + 15, 14, 6, .35);
-      ctx.save(); ctx.translate(x, y + bob);
-      ctx.fillStyle = '#0a0d17'; ctx.strokeStyle = '#8de7ff'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(-10, -16); ctx.lineTo(10, -16); ctx.lineTo(15, 15); ctx.lineTo(0, 22); ctx.lineTo(-15, 15); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#cbd7e8'; ctx.beginPath(); ctx.arc(0, -22, 8, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#11182a'; ctx.beginPath(); ctx.arc(0, -24, 8, Math.PI, TAU); ctx.fill();
-      ctx.strokeStyle = '#ff7fa8'; ctx.beginPath(); ctx.moveTo(side * 7, -1); ctx.lineTo(side * 18, 8); ctx.stroke();
-      ctx.fillStyle = '#8de7ff'; ctx.fillRect(side * 5 - (side < 0 ? 4 : 0), -23, 4, 2);
-      ctx.restore();
+      const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 74 : 0;
+      drawShadow(ctx, x, y + 17, 12, 4.6, .36);
+      drawGuardian(ctx, x, y - height, facing, this.elapsed, this.launch ? 0 : this.walk);
     }
 
     drawPartnerWorld(x, y) {
       const p = this.state.partner;
       const form = FORMS[p.formId] || FORMS.mote_feral;
       const stageScale = form.stage === 1 ? .44 : form.stage === 2 ? .53 : .62;
-      const facing = this.state.player.facing === 'left' ? -1 : 1;
-      drawShadow(ctx, x, y + 14, 22 + form.stage * 4, 7, .3);
-      drawMonster(ctx, x, y, stageScale, form.style, form.color, facing, form.stage, this.elapsed, { mark: p.bond >= 85 });
+      const facing = Math.abs(this.state.player.x - x) > 3 ? Math.sign(this.state.player.x - x) : this.partnerFacing || 1;
+      this.partnerFacing = facing;
+      const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 58 : 0;
+      drawShadow(ctx, x, y + 17, 17 + form.stage * 4, 6, .3);
+      drawCreature(ctx, x, y - height, stageScale, form.style, form.color, facing, form.stage, this.elapsed, { mark: p.bond >= 85, walk: this.walk });
     }
 
     drawEntityLabel(x, y, title, subtitle = '') {
       if (this.mirrorPass) return;
       uiCtx.save();
+      const { player } = this.state;
+      // L'étiquette s'efface quand le joueur passe derrière elle.
+      if (Math.abs(player.x - x) < 52 && Math.abs(player.y - y) < 34) uiCtx.globalAlpha = .28;
       uiCtx.font = '800 9px system-ui';
       const width = Math.max(uiCtx.measureText(title).width + 18, subtitle ? uiCtx.measureText(subtitle).width + 18 : 0, 74);
       uiCtx.fillStyle = 'rgba(5,8,16,.83)'; uiCtx.strokeStyle = 'rgba(141,231,255,.17)';
@@ -5881,16 +6093,33 @@ import {
       const b = this.battle;
       const p = this.state.partner;
       const form = FORMS[p.formId] || FORMS.mote_feral;
-      const allyX = 270 + Math.sin(Math.PI * b.allyLunge) * 95;
-      const enemyX = 690 - Math.sin(Math.PI * b.enemyLunge) * 95;
-      const allyY = 292 + (b.hitAlly > 0 ? rand(-4, 4) : 0);
-      const enemyY = 270 + (b.hitEnemy > 0 ? rand(-4, 4) : 0);
-      drawShadow(ctx, allyX, 342, 60, 15, .45);
-      drawShadow(ctx, enemyX, 340, 68, 17, .45);
-      if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 64);
-      if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 70);
-      drawMonster(ctx, allyX, allyY, 1.55 + form.stage * .12, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85 });
-      drawMonster(ctx, enemyX, enemyY, b.enemy.final ? 2.05 : b.enemy.boss ? 1.8 : 1.55, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss });
+      const still = this.getAccessibilitySettings().reducedMotion;
+      // Approche accélérée, contact tenu, retour souple.
+      const reach = (lunge, ranged) => {
+        if (still || lunge <= 0) return 0;
+        const q = 1 - lunge; if (ranged) return -Math.sin(Math.PI * q) * 16;
+        return (q < 1 - IMPACT ? (q / (1 - IMPACT)) ** 2 : q < .45 ? 1 : 1 - smooth01((q - .45) / .55)) * 262;
+      };
+      const hurt = (hit, lunge) => (lunge > IMPACT ? 0 : hit);
+      const hitEnemy = hurt(b.hitEnemy, b.allyLunge); const hitAlly = hurt(b.hitAlly, b.enemyLunge);
+      const fallen = b.ended ? clamp(1 - b.timer / (b.result === 'victory' ? 1 : 1.25), 0, 1) : 0;
+      const enemyScale = b.enemy.final ? 2.05 : b.enemy.boss ? 1.85 : 1.6; const allyScale = 1.55 + form.stage * .12;
+      const allyX = 270 + reach(b.allyLunge, b.allyRanged) - (still ? 0 : hitAlly * 26); const enemyX = 690 - reach(b.enemyLunge, b.enemyRanged) + (still ? 0 : hitEnemy * 26);
+      const allyY = 346 - 34 * allyScale; const enemyY = 344 - 34 * enemyScale;
+      const actor = (side, x, y, foot, scale, draw) => {
+        const lost = b.ended && (b.result === 'victory') === (side === 'enemy') ? fallen : 0;
+        const paint = () => { ctx.save(); ctx.globalAlpha = 1 - lost; ctx.translate(x, foot); ctx.scale(1, 1 - lost * .55); ctx.translate(-x, -foot); draw(); ctx.restore(); };
+        drawShadow(ctx, x, foot - 2, 38 * scale, 9.5 * scale, .42 * (1 - lost));
+        if (this.gpu) this.drawMirrored(foot + 3, paint);
+        paint();
+      };
+      ctx.save(); ctx.translate(128, 300); ctx.scale(2.35, 2.35);
+      drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0); ctx.restore();
+      if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 74);
+      if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 82);
+      actor('ally', allyX, allyY, 346, allyScale, () => drawCreature(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }));
+      actor('enemy', enemyX, enemyY, 344, enemyScale, () => drawCreature(ctx, enemyX, enemyY, enemyScale, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss, attack: Math.sin(Math.PI * clamp(b.enemyLunge * 1.3, 0, 1)), hurt: hitEnemy, pale: b.enemy.final, phaseTwo: b.enemy.phaseTwo }));
+      this.renderBattleEffects(b, still);
 
       if (b.skillBurst > 0 && !this.gpu) {
         ctx.save(); ctx.globalCompositeOperation = 'screen';
@@ -5901,6 +6130,49 @@ import {
       if (b.enemy.final && b.enemy.phaseTwo) {
         ctx.strokeStyle = 'rgba(228,232,255,.24)';
         for (let i = 0; i < 9; i += 1) { const a = this.elapsed * .5 + i * TAU / 9; ctx.beginPath(); ctx.moveTo(enemyX, enemyY); ctx.lineTo(enemyX + Math.cos(a) * 145, enemyY + Math.sin(a) * 145); ctx.stroke(); }
+      }
+    }
+
+    renderBattleEffects(b, still) {
+      const spots = { ally: { x: 270, y: 285 }, enemy: { x: 690, y: 275 } };
+      for (const effect of b.effects || []) {
+        const target = spots[effect.side]; const source = spots[effect.side === 'enemy' ? 'ally' : 'enemy']; const direction = Math.sign(target.x - source.x);
+        const age = effect.age - .115; const strike = clamp(age / .3, 0, 1);
+        uiCtx.save(); uiCtx.lineCap = 'round'; uiCtx.globalCompositeOperation = 'lighter';
+        if (!still && !effect.support) {
+          if (effect.ranged && effect.age < .24) {
+            // Trait d'énergie : tête brillante et sillage torsadé.
+            const k = clamp(effect.age / .14, 0, 1); const hx = lerp(source.x + direction * 40, target.x, k);
+            for (let strand = 0; strand < (effect.unison ? 7 : 3); strand += 1) {
+              uiCtx.strokeStyle = hexToRgba(strand ? effect.color : '#ffffff', .8); uiCtx.lineWidth = (effect.unison ? 7 : 4.5) - strand * .7; uiCtx.beginPath();
+              for (let step = 0; step <= 12; step += 1) { const j = step / 12; const x = lerp(source.x + direction * 40 + (hx - source.x - direction * 40) * .25, hx, j); const y = lerp(source.y, target.y, j) + Math.sin(j * 9 + strand * 2.1 + effect.age * 40) * strand * 5; if (step) uiCtx.lineTo(x, y); else uiCtx.moveTo(x, y); }
+              uiCtx.stroke();
+            }
+          }
+          if (age > 0 && strike < 1) {
+            const fadeOut = 1 - strike;
+            uiCtx.strokeStyle = hexToRgba(effect.color, fadeOut * .85); uiCtx.lineWidth = 7 * fadeOut + 1; uiCtx.beginPath(); uiCtx.ellipse(target.x, target.y + 10, 24 + strike * (effect.critical ? 125 : 82), 18 + strike * (effect.critical ? 88 : 56), 0, 0, TAU); uiCtx.stroke();
+            if (!effect.ranged) for (let claw = 0; claw < 3; claw += 1) {
+              const offset = (claw - 1) * 19; const sweep = clamp(strike * 2.4 - claw * .12, 0, 1);
+              uiCtx.fillStyle = claw === 1 ? `rgba(255,255,255,${fadeOut})` : hexToRgba(effect.color, fadeOut); uiCtx.beginPath();
+              const x0 = target.x - direction * 46 + offset; const y0 = target.y - 58; const x1 = lerp(x0, target.x + direction * 40 + offset, sweep); const y1 = lerp(y0, target.y + 56, sweep);
+              uiCtx.moveTo(x0, y0); uiCtx.quadraticCurveTo((x0 + x1) / 2 + direction * 20, (y0 + y1) / 2 - 12, x1, y1); uiCtx.quadraticCurveTo((x0 + x1) / 2 + direction * 9, (y0 + y1) / 2 - 2, x0, y0); uiCtx.fill();
+            } else for (let ray = 0; ray < 11; ray += 1) { const a = ray * TAU / 11 + .3; const inner = 14 + strike * 50; uiCtx.strokeStyle = hexToRgba(ray % 2 ? '#ffffff' : effect.color, fadeOut); uiCtx.lineWidth = 3.4 * fadeOut + .6; uiCtx.beginPath(); uiCtx.moveTo(target.x + Math.cos(a) * inner, target.y + Math.sin(a) * inner); uiCtx.lineTo(target.x + Math.cos(a) * (inner + 34 * fadeOut), target.y + Math.sin(a) * (inner + 34 * fadeOut)); uiCtx.stroke(); }
+          }
+        } else if (!still) {
+          const k = clamp(effect.age / .7, 0, 1);
+          for (let ring = 0; ring < 3; ring += 1) { const y = target.y + 58 - ((k * 1.2 + ring * .16) % 1) * 120; uiCtx.strokeStyle = hexToRgba(effect.color, .7 * (1 - k)); uiCtx.lineWidth = 2.6; uiCtx.beginPath(); uiCtx.ellipse(target.x, y, 58, 14, 0, 0, TAU); uiCtx.stroke(); }
+        }
+        uiCtx.globalCompositeOperation = 'source-over';
+        if (age > 0 || effect.support || still) {
+          const life = clamp((effect.support || still ? effect.age : age) / 1.05, 0, 1); const pop = still ? 1 : 1 + Math.max(0, 1 - life * 7) * .8;
+          uiCtx.globalAlpha = life > .7 ? (1 - life) / .3 : 1; uiCtx.textAlign = 'center'; uiCtx.lineJoin = 'round';
+          uiCtx.translate(target.x + (effect.support ? 0 : direction * 18), target.y - 78 - (still ? 0 : (1 - (1 - life) ** 3) * 34)); uiCtx.scale(pop, pop);
+          uiCtx.font = `900 ${effect.support ? 17 : effect.critical ? 42 : 31}px system-ui`; uiCtx.lineWidth = 6; uiCtx.strokeStyle = 'rgba(5,8,17,.85)'; uiCtx.fillStyle = effect.support ? effect.color : effect.critical ? '#ffd36b' : '#ffffff';
+          uiCtx.strokeText(effect.text, 0, 0); uiCtx.fillText(effect.text, 0, 0);
+          if (effect.critical) { const label = effect.unison ? 'UNISSON' : 'CRITIQUE'; uiCtx.font = '900 11px system-ui'; uiCtx.lineWidth = 4; uiCtx.strokeText(label, 0, 15); uiCtx.fillText(label, 0, 15); }
+        }
+        uiCtx.restore();
       }
     }
 
@@ -6019,6 +6291,7 @@ import {
         }
         for (const sector of layout.sectors) {
           for (const event of sector.events || []) this.state.flags[event.onceFlag] = false;
+          this.state.flags[secretFlag(sector.id)] = false;
         }
       }
       this.state.unlockedMaps = this.state.unlockedMaps.filter((id) => id !== 'void');

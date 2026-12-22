@@ -1,6 +1,6 @@
 /* ECHObound — service worker versionné et autonome. */
 const CACHE_PREFIX = 'echobound-';
-const CACHE_VERSION = '2.0.0-pwa.7';
+const CACHE_VERSION = '2.0.0-pwa.8';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_PATHS = Object.freeze([
@@ -19,13 +19,16 @@ const PRECACHE_PATHS = Object.freeze([
   './src/arena-cups.js',
   './src/regional-chronicles.js',
   './src/city-life.js',
+  './src/creature-art.js',
   './src/presentation-settings.js',
+  './src/region-mechanics.js',
   './src/render-engine.js',
   './src/render-shaders.js',
   './src/terrain-field.js',
   './src/weather-audio.js',
   './src/weather-system.js',
   './src/save-schema.js',
+  './src/scenery.js',
   './src/save-system.js',
   './src/sector-visuals.js',
   './src/world-layouts.js',
