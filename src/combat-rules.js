@@ -1,3 +1,5 @@
+import { SECRET_FORMS } from './secret-forms.js';
+
 const clamp = (value, minimum, maximum) => Math.min(maximum, Math.max(minimum, value));
 
 const freezeProfile = (profile) => Object.freeze({
@@ -235,7 +237,7 @@ function increaseCapped(actor, key, amount, maximum = 100) {
 }
 
 export function getTechniqueProfile(formId) {
-  const profile = FORM_TECHNIQUE_PROFILES[formId];
+  const profile = FORM_TECHNIQUE_PROFILES[formId] || (Object.hasOwn(SECRET_FORMS, formId) ? SECRET_FORMS[formId].profile : null);
   if (!profile) throw new RangeError(`Forme de combat inconnue : ${String(formId)}`);
   return profile;
 }
@@ -325,10 +327,10 @@ function applyTechniqueEffect(profile, actor, target, battle, damage) {
  * Damage calculation remains in the game; profile.damageMultiplier and related
  * fields provide the inputs for it.
  */
-export function resolveTechnique({ formId, actor, target, battle = null, damage }) {
+export function resolveTechnique({ formId, actor, target, battle = null, damage, learned = null }) {
   if (!actor || typeof actor !== 'object') throw new TypeError('Un combattant allié est requis.');
   if (!target || typeof target !== 'object') throw new TypeError('Une cible est requise.');
-  const profile = getTechniqueProfile(formId);
+  const profile = learned || getTechniqueProfile(formId);
   let resolvedDamage = finiteNonNegative(damage, 'damage');
 
   if (

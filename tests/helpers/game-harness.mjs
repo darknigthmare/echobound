@@ -64,7 +64,7 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
   source = source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*'[^']+';\s*/gm, '');
   const startup = source.indexOf('  const game = new Game();');
   assert.ok(startup > 0, 'The isolated harness must stop before the browser startup.');
-  source = `${source.slice(0, startup)}globalThis.RUNTIME = { Game, AudioEngine, gameStorage, makeDefaultState, STARTERS, RESIDENTS, MAPS, ITEMS, DOM };})();`;
+  source = `${source.slice(0, startup)}globalThis.RUNTIME = { Game, AudioEngine, gameStorage, makeDefaultState, STARTERS, RESIDENTS, BUILDINGS, MAPS, ITEMS, DOM };})();`;
   const context = vm.createContext({
     ...bindings, console, Date, Math: math, TextEncoder, TextDecoder, URL, structuredClone, performance, btoa, atob,
     Element: ElementStub, HTMLElement: ElementStub, document, localStorage: storage,
@@ -84,7 +84,7 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
   for (const name of [
     'normalizeCareState', 'reconcileCareState', 'advancePartnerCare',
     'normalizeArenaCupState', 'abandonArenaCup', 'startArenaCup',
-    'recordArenaCupWin', 'applyArenaCupOpponent',
+    'recordArenaCupWin', 'applyArenaCupOpponent', 'normalizeCompanion',
   ]) {
     const factory = bindings[name];
     assert.equal(typeof factory, 'function', `Missing state factory ${name}`);
@@ -112,7 +112,7 @@ export async function createGameHarness({ starter = 'feral', difficulty = 'stand
     pollGamepad: () => ({ x: 0, y: 0, action: false, cancel: false, menu: false, navX: 0, navY: 0 }),
   };
   game.audio = { muted: false, play() {}, setSettings() {}, update() {} };
-  game.particles = []; game.partnerTrail = []; game.gamepadCommandIndex = 0;
+  game.walk = 0; game.resetMechanics(); game.particles = []; game.partnerTrail = []; game.gamepadCommandIndex = 0;
   for (const method of ['spawnParticles', 'announce', 'updateHud', 'toast', 'applyAccessibilitySettings', 'buildBattleCommands', 'updateBattleUi']) {
     game[method] = () => {};
   }

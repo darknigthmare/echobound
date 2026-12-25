@@ -1,6 +1,6 @@
 /* ECHObound — service worker versionné et autonome. */
 const CACHE_PREFIX = 'echobound-';
-const CACHE_VERSION = '2.0.0-pwa.6';
+const CACHE_VERSION = '2.0.0-pwa.13';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_PATHS = Object.freeze([
@@ -18,7 +18,38 @@ const PRECACHE_PATHS = Object.freeze([
   './src/partner-care.js',
   './src/arena-cups.js',
   './src/regional-chronicles.js',
+  './src/city-life.js',
+  './src/creature-art.js',
+  './src/presentation-settings.js',
+  './src/region-mechanics.js',
+  './src/techniques.js',
+  './src/partner-body.js',
+  './src/creature-voice.js',
+  './src/resident-quests.js',
+  './src/first-steps.js',
+  './src/secret-forms.js',
+  './src/district-wishes.js',
+  './src/district-art.js',
+  './src/partner-acts.js',
+  './src/score.js',
+  './src/city-routine.js',
+  './src/city-events.js',
+  './src/evolution-scene.js',
+  './src/friendships.js',
+  './src/epilogues.js',
+  './src/companion-life.js',
+  './src/companion-art.js',
+  './src/foraging.js',
+  './src/deep-rift.js',
+  './src/wanderers.js',
+  './src/timing-trial.js',
+  './src/render-engine.js',
+  './src/render-shaders.js',
+  './src/terrain-field.js',
+  './src/weather-audio.js',
+  './src/weather-system.js',
   './src/save-schema.js',
+  './src/scenery.js',
   './src/save-system.js',
   './src/sector-visuals.js',
   './src/world-layouts.js',

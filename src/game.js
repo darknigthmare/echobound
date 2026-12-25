@@ -1,4 +1,15 @@
 import {
+  CHARGE, FOODS, MOMENTS, advanceLife, eat, favouriteFood, getMood, isCompanionState, isLate, normalizeCompanion, relieve, talk,
+} from './companion-life.js';
+import { FISH, FISHING_SPOTS, catchFish, getForageSpots, getOpenGround } from './foraging.js';
+import {
+  EQUIPPED_SLOTS, OBSERVATIONS_TO_LEARN, STANCES, TECHNIQUES, TECHNIQUE_IDS, chooseInstinct, isEnemyFocusing, nextStance, observeTechnique, toggleTechnique,
+} from './techniques.js';
+import { describeRift, getRiftBank, getRiftTrophy } from './deep-rift.js';
+import { createTrial, pressTrial, updateTrial } from './timing-trial.js';
+import { drawForage, drawMood, drawPromiseLantern, drawRequest, drawShore } from './companion-art.js';
+import { WANDERERS, formatHours, getWanderers } from './wanderers.js';
+import {
   consumeGuard,
   getTechniqueProfile,
   resolveFinalBossDamage,
@@ -56,6 +67,75 @@ import {
   AudioDirector,
   emitAmbientTone,
 } from './audio-director.js';
+import {
+  getForecast,
+  getSun,
+  getWeather,
+  getWeatherTechniqueMultiplier,
+} from './weather-system.js';
+import {
+  drawCreature,
+  drawGuardian,
+} from './creature-art.js';
+import {
+  GUST,
+  LANTERN_RADIUS,
+  PAD_RADIUS,
+  SECRET_COUNT,
+  SECRET_FLAGS,
+  SECRET_RADIUS,
+  SECTOR_MECHANICS,
+  SECTOR_SECRETS,
+  VENT,
+  countSecrets,
+  getCycle,
+  getVentCycle,
+  isSheltered,
+  secretFlag,
+} from './region-mechanics.js';
+import {
+  SCENERY_LIGHTS,
+  buildScenery,
+  findTrail,
+  paintProp,
+} from './scenery.js';
+import {
+  buildTerrainField,
+  isSolid,
+  sampleWater,
+  structureLift,
+} from './terrain-field.js';
+import {
+  createRenderEngine,
+  deriveAtmosphere,
+} from './render-engine.js';
+import {
+  RESIDENT_RECORDS,
+  getCityConversation,
+  getWelcome,
+} from './city-life.js';
+import {
+  PRESENTATION_KEY,
+  PRESENTATION_OPTIONS,
+  cyclePresentation,
+  describePresentation,
+  readPresentation,
+} from './presentation-settings.js';
+import { WeatherAudio } from './weather-audio.js';
+import { planCry } from './creature-voice.js';
+import { getCurrentStep, recordStep } from './first-steps.js';
+import { EFFORT, MEAL_WEIGHT, getBuild, getCoat, getIdealWeight, getInheritance, getLifeAge, shiftWeight, WEIGHT_LIMITS } from './partner-body.js';
+import { SECRET_FORMS, SECRET_FORM_IDS, findSecretForm } from './secret-forms.js';
+import { DISTRICT_SIDES, DISTRICT_WISHES, acceptWish, chooseDistrict, getDistrictBalance, getWishStatus } from './district-wishes.js';
+import { drawDistrict, drawProp } from './district-art.js';
+import { EVENT_IDS, EVENT_SPOT, HELPERS, MARKET_LOT, finishEvent, getCityEvent, getPrice, getVolunteers } from './city-events.js';
+import { FRIENDSHIPS, FRIENDSHIP_IDS, FRIENDSHIP_REWARD, getFriendshipId, getFriendships, hasFriend, hearMeeting, isFriendship } from './friendships.js';
+import { EPILOGUES, drawEpilogue, getCityPath } from './epilogues.js';
+import { getRoutine, stepWalkers } from './city-routine.js';
+import { drawEvolution } from './evolution-scene.js';
+import { ACT_SECONDS, IDLE_DELAY, chooseIdleAct, drawActProps, drawSnooze, getActPose } from './partner-acts.js';
+import { ScorePlayer, makeScene } from './score.js';
+import { QUEST_IDS, RESIDENT_QUESTS, acceptQuest, completeQuest, getQuestStatus } from './resident-quests.js';
 import {
   SAVE_VALUE_LIMITS,
   boundedInteger,
@@ -126,6 +206,9 @@ import {
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const lerp = (a, b, t) => a + (b - a) * t;
+  const smooth01 = (t) => t * t * (3 - 2 * t);
+  /** Fraction de l'élan d'attaque à laquelle le coup porte. */
+  const IMPACT = .72;
   const rand = (min, max) => Math.random() * (max - min) + min;
   const irand = (min, max) => Math.floor(rand(min, max + 1));
   const chance = (probability) => Math.random() < probability;
@@ -218,10 +301,19 @@ import {
     levelText: document.getElementById('level-text'),
     bondText: document.getElementById('bond-text'),
     needText: document.getElementById('need-text'),
+    trial: document.getElementById('trial'),
+    trialTitle: document.getElementById('trial-title'),
+    trialText: document.getElementById('trial-text'),
+    trialTrack: document.getElementById('trial-track'),
+    trialPips: document.getElementById('trial-pips'),
+    trialPress: document.getElementById('trial-press'),
+    trialSkip: document.getElementById('trial-skip'),
+    battleTactics: document.getElementById('battle-tactics'),
     mapName: document.getElementById('map-name'),
     clockText: document.getElementById('clock-text'),
     cityText: document.getElementById('city-text'),
     objectiveText: document.getElementById('objective-text'),
+    guideText: document.getElementById('guide-text'),
     prompt: document.getElementById('prompt'),
     promptKey: document.getElementById('prompt-key'),
     promptText: document.getElementById('prompt-text'),
@@ -261,6 +353,8 @@ import {
     starterCards: document.getElementById('starter-cards'),
     starterBack: document.getElementById('starter-back'),
     ending: document.getElementById('ending-screen'),
+    endingTitle: document.getElementById('ending-title'),
+    endingView: document.getElementById('ending-view'),
     endingCopy: document.getElementById('ending-copy'),
     endingStats: document.getElementById('ending-stats'),
     continueAfterEnding: document.getElementById('continue-after-ending'),
@@ -271,8 +365,9 @@ import {
     touchMenu: document.getElementById('touch-menu'),
   };
 
-  const ctx = DOM.canvas.getContext('2d');
-  ctx.imageSmoothingEnabled = false;
+  // Le canvas historique porte l'interface dessinée. En rendu avancé, `ctx` vise la couche de créatures.
+  const uiCtx = DOM.canvas.getContext('2d');
+  let ctx = uiCtx;
 
   const STARTERS = [
     {
@@ -328,6 +423,7 @@ import {
     cathedral: { name: 'TITAN-CATHÉDRALE', style: 'titan', stage: 3, color: '#8bf0b2', technique: 'Jugement Monolithique' },
     seraph: { name: 'SÉRAPHIN DU VOILE', style: 'seraph', stage: 3, color: '#c5a2ff', technique: 'Chœur des Mondes Morts' },
     sovereign: { name: 'SOUVERAIN DES ÉCHOS', style: 'sovereign', stage: 3, color: '#8de7ff', technique: 'Unisson Absolu' },
+    ...SECRET_FORMS,
   };
 
   const ITEMS = {
@@ -339,6 +435,12 @@ import {
     scrap: { name: 'Alliage mémoriel', icon: '⬡', description: 'Métal chargé de souvenirs, utile à la forge et à certaines recrues.', price: 22, usable: false },
     incense: { name: 'Encens du Voile', icon: '≈', description: 'Apaise le partenaire : +12 lien, +15 moral.', price: 70, usable: true },
     coreSeed: { name: 'Graine de Cœur', icon: '✺', description: 'Catalyseur rare utilisé pour les plus hautes améliorations de la cité.', price: 0, usable: false },
+    lumeroot: { name: 'Racine-lueur', icon: '⌇', description: 'Cueillie dans les Friches. −22 faim ; les formes à carapace en raffolent.', price: 0, usable: true },
+    verdapple: { name: 'Baie de Verdance', icon: '❦', description: 'Mûrit dans la Bio-Ruche. −22 faim ; plat préféré des formes ailées.', price: 0, usable: true },
+    paleshroom: { name: 'Morille pâle', icon: '♠', description: 'Pousse dans la brume. −22 faim ; plat préféré des formes mystiques.', price: 0, usable: true },
+    emberfig: { name: 'Figue de braise', icon: '♨', description: 'Tiédit près des fourneaux. −18 faim et −14 fatigue.', price: 0, usable: true },
+    glintfish: { name: 'Poisson-verre', icon: '≺', description: 'Pris à la ligne. −30 faim ; plat préféré des formes prédatrices.', price: 0, usable: true },
+    bivouac: { name: 'Tente d’écho', icon: '△', description: 'Une nuit hors de la cité : +60 % PV et PE, −45 fatigue. Une fois par jour.', price: 65, usable: true },
   };
 
   // The Core stocks essential expedition provisions only; recruited services keep
@@ -459,7 +561,7 @@ import {
     archive: { x: 545, y: 165, w: 105, h: 72, label: 'ARCHIVES', icon: '⌘', color: '#8de7ff' },
     transit: { x: 720, y: 245, w: 112, h: 72, label: 'TRANSIT', icon: '◎', color: '#79d8ff' },
     greenhouse: { x: 140, y: 300, w: 115, h: 74, label: 'SERRE', icon: '♧', color: '#bcff8d' },
-    clinic: { x: 660, y: 360, w: 105, h: 72, label: 'CLINIQUE', icon: '+', color: '#d797ff' },
+    clinic: { x: 660, y: 360, w: 105, h: 72, decor: { x: 792, y: 376 }, label: 'CLINIQUE', icon: '+', color: '#d797ff' },
     arena: { x: 715, y: 120, w: 118, h: 70, label: 'ARÈNE', icon: '◈', color: '#ffcf6e' },
     training: { x: 160, y: 145, w: 112, h: 70, label: 'DOJO', icon: '▲', color: '#d8e2ff' },
     scout: { x: 122, y: 410, w: 112, h: 70, label: 'PISTES', icon: '⌖', color: '#ff93c5' },
@@ -586,6 +688,10 @@ import {
         regionName: region.name,
         theme: region.theme,
         accent: region.accent,
+        openings: [
+          ...region.connections.flatMap(({ from, to }) => [from, to]).filter(({ sectorId }) => sectorId === sector.id),
+          ...(sector.role === 'entry' ? [{ x: 480, y: 518 }] : []),
+        ].map(({ x, y }) => ({ x, y })),
         sectorIndex: sectorIndex + 1,
         sectorCount: region.sectors.length,
       };
@@ -610,10 +716,11 @@ import {
       'guardian_wastes_defeated', 'guardian_hive_defeated',
       'guardian_fog_defeated', 'guardian_foundry_defeated',
       'finalUnlocked', 'endingSeen', 'ngPlus',
+      ...SECRET_FLAGS,
     ]);
     const choiceIds = new Map();
     const sanctuaryIds = new Set();
-    const patrolIds = new Set();
+    const patrolIds = new Set(WANDERERS.map(({ id }) => id));
 
     for (const layout of Object.values(WORLD_LAYOUTS)) {
       for (const connection of layout.connections) {
@@ -652,7 +759,7 @@ import {
     'lastSleepDay', 'dailyClinicDay', 'expeditionReadyAt', 'expeditionActive',
     'forgeLevel', 'trainingLevel', 'arenaWins', 'arenaEliteRewardClaimed', 'journalSeen', 'finalBossDefeated',
     'newCycleBonus', 'cycleCount', 'cycleModifier', 'cycleAnomalies', 'cycleEchoes',
-    'cityProjects', 'achievements', 'contract', 'partnerCare', 'arenaCups',
+    'cityProjects', 'achievements', 'contract', 'partnerCare', 'arenaCups', 'companion',
   ]);
 
   const REGION_UNLOCKS = [
@@ -716,6 +823,16 @@ import {
     { id: 'bond_ninety', name: 'LIEN INDISSOCIABLE', text: 'Atteindre 90 de lien.', test: (g) => g.state.partner.bond >= 90 },
     { id: 'veteran', name: 'CHASSEUR D’ÉCHOS', text: 'Remporter 25 combats.', test: (g) => g.getTotalWins() >= 25 },
     { id: 'city_complete', name: 'NOX ARCA COMPLÈTE', text: 'Recruter les douze habitants.', test: (g) => g.state.recruited.length >= Object.keys(RESIDENTS).length },
+    { id: 'echo_archivist', name: 'ARCHIVISTE DES ÉCHOS', text: 'Retrouver les vingt échos enfouis des quatre régions.', test: (g) => countSecrets(g.state.flags) >= SECRET_COUNT },
+    { id: 'repertoire', name: 'MÉMOIRE DES GESTES', text: 'Apprendre dix techniques auprès des Échos.', test: (g) => g.state.companion.techniques.known.length >= 10 },
+    { id: 'wanderers', name: 'VEILLEUR DES HEURES', text: 'Vaincre les huit Errants.', test: (g) => WANDERERS.every(({ id }) => g.state.wins[id] > 0) },
+    { id: 'angler', name: 'LIGNE CLAIRE', text: 'Pêcher les dix espèces de Nox Arca et des régions.', test: (g) => Object.keys(g.state.companion.forage.fish).length >= FISH.length },
+    { id: 'deep_rift', name: 'SOUS LE DERNIER PALIER', text: 'Franchir le dixième palier de la Faille profonde.', test: (g) => g.state.companion.rift.best >= 10 },
+    { id: 'promises', name: 'DOUZE PROMESSES TENUES', text: 'Répondre à la demande de chaque habitant.', test: (g) => g.state.companion.quests.done.length >= QUEST_IDS.length },
+    { id: 'districts', name: 'UNE VILLE CHOISIE', text: 'Décider de l’avenir des douze quartiers.', test: (g) => Object.keys(g.state.companion.district.choices).length >= QUEST_IDS.length },
+    { id: 'secret_form', name: 'HORS DES QUATRE VOIES', text: 'Atteindre une forme secrète.', test: (g) => SECRET_FORM_IDS.some((id) => g.state.partner.evolutions.includes(id)) },
+    { id: 'city_events', name: 'LA VILLE A UN CALENDRIER', text: 'Vivre une fête, un marché et une alerte à Nox Arca.', test: (g) => g.state.companion.district.events.seen.length >= EVENT_IDS.length },
+    { id: 'friendships', name: 'DES LIENS SANS TOI', text: 'Écouter jusqu’au bout six amitiés entre habitants.', test: (g) => getFriendships(g.state).length >= 6 },
     { id: 'architect', name: 'LE SILENCE EST ROMPU', text: 'Vaincre l’Architecte Pâle.', test: (g) => g.state.finalBossDefeated },
   ];
 
@@ -750,13 +867,15 @@ import {
         fatigue: 8,
         careMistakes: 0,
         ageDays: 1,
+        weight: getIdealWeight(1),
         rebirths: 0,
         evolutions: [starter.formId],
       },
       partnerCare: normalizeCareState(),
       arenaCups: normalizeArenaCupState(),
+      companion: normalizeCompanion(),
       credits: 90,
-      inventory: { ration: 3, medgel: 2, ether: 1, stimulant: 0, spore: 0, scrap: 0, incense: 0, coreSeed: 0 },
+      inventory: { ration: 3, medgel: 2, ether: 1, stimulant: 0, spore: 0, scrap: 0, incense: 0, coreSeed: 0, lumeroot: 0, verdapple: 0, paleshroom: 0, emberfig: 0, glintfish: 0, bivouac: 0 },
       recruited: [],
       flags: {
         introDone: false,
@@ -821,7 +940,9 @@ import {
       window.addEventListener('keydown', (event) => {
         const key = event.key.toLowerCase();
         const interactive = event.target instanceof Element && event.target.closest('button, a, input, textarea, select, summary, [contenteditable="true"]');
-        if (interactive && key !== 'escape') return;
+        // Un bouton du HUD garde le focus après un clic ou la fermeture des soins : il ne doit pas figer la marche.
+        const hudButton = interactive?.matches('button') && !interactive.closest('[role="dialog"], #battle-ui') && ![' ', 'enter', 'tab'].includes(key);
+        if (interactive && !hudButton && key !== 'escape') return;
         if (block.has(event.key)) event.preventDefault();
         if (!this.down.has(key)) this.pressed.add(key);
         this.down.add(key);
@@ -867,12 +988,13 @@ import {
     pollGamepad() {
       const pads = navigator.getGamepads?.() || [];
       const pad = Array.from(pads).find(Boolean);
-      if (!pad) return { x: 0, y: 0, action: false, cancel: false, menu: false, navX: 0, navY: 0 };
+      if (!pad) return { x: 0, y: 0, action: false, cancel: false, menu: false, care: false, navX: 0, navY: 0 };
       const x = Math.abs(pad.axes[0]) > 0.18 ? pad.axes[0] : 0;
       const y = Math.abs(pad.axes[1]) > 0.18 ? pad.axes[1] : 0;
       const actionDown = Boolean(pad.buttons[0]?.pressed);
       const cancelDown = Boolean(pad.buttons[1]?.pressed);
       const menuDown = Boolean(pad.buttons[9]?.pressed || pad.buttons[3]?.pressed);
+      const careDown = Boolean(pad.buttons[2]?.pressed);
       const leftDown = Boolean(pad.buttons[14]?.pressed || x < -.58);
       const rightDown = Boolean(pad.buttons[15]?.pressed || x > .58);
       const upDown = Boolean(pad.buttons[12]?.pressed || y < -.58);
@@ -880,16 +1002,18 @@ import {
       const action = actionDown && !this.gamepadPressed.has('action');
       const cancel = cancelDown && !this.gamepadPressed.has('cancel');
       const menu = menuDown && !this.gamepadPressed.has('menu');
+      const care = careDown && !this.gamepadPressed.has('care');
       const navX = leftDown && !this.gamepadPressed.has('left') ? -1 : rightDown && !this.gamepadPressed.has('right') ? 1 : 0;
       const navY = upDown && !this.gamepadPressed.has('up') ? -1 : downDown && !this.gamepadPressed.has('down') ? 1 : 0;
       if (actionDown) this.gamepadPressed.add('action'); else this.gamepadPressed.delete('action');
       if (cancelDown) this.gamepadPressed.add('cancel'); else this.gamepadPressed.delete('cancel');
       if (menuDown) this.gamepadPressed.add('menu'); else this.gamepadPressed.delete('menu');
+      if (careDown) this.gamepadPressed.add('care'); else this.gamepadPressed.delete('care');
       if (leftDown) this.gamepadPressed.add('left'); else this.gamepadPressed.delete('left');
       if (rightDown) this.gamepadPressed.add('right'); else this.gamepadPressed.delete('right');
       if (upDown) this.gamepadPressed.add('up'); else this.gamepadPressed.delete('up');
       if (downDown) this.gamepadPressed.add('down'); else this.gamepadPressed.delete('down');
-      return { x, y, action, cancel, menu, navX, navY };
+      return { x, y, action, cancel, menu, care, navX, navY };
     }
 
     endFrame() {
@@ -909,6 +1033,9 @@ import {
       this.directorSettingsSignature = `${this.muted}|false`;
       this.ambientQueue = [];
       this.ambientTheme = 'city';
+      this.presentation = readPresentation(gameStorage);
+      this.weather = new WeatherAudio(this);
+      this.score = new ScorePlayer();
       DOM.mute.textContent = this.muted ? '×' : '♪';
       DOM.mute.setAttribute('aria-pressed', String(this.muted));
       const unlock = () => this.ensure();
@@ -964,19 +1091,48 @@ import {
     }
 
     chord(notes, duration = 0.3, type = 'sine', volume = 0.08) {
-      notes.forEach((note, index) => setTimeout(() => this.tone(note, duration, type, volume, note * 0.02), index * 35));
+      notes.forEach((note, index) => setTimeout(() => this.effect(note, duration, type, volume, note * 0.02), index * 35));
     }
 
-    play(name) {
+    effect(freq, duration, type, volume, slide = 0) {
+      const level = this.presentation.effects / 100;
+      if (level > 0) this.tone(freq, duration, type, volume * level, slide);
+    }
+
+    /** Synthèse FM filtrée d'une voix d'Écho ; suit le volume des effets. */
+    cry(plan) {
+      const level = this.presentation.effects / 100;
+      if (level <= 0 || this.muted) return;
+      this.ensure();
+      if (!this.ctx) return;
+      const start = this.ctx.currentTime + .01;
+      for (const note of plan) {
+        const at = start + note.at; const end = at + note.duration;
+        const carrier = this.ctx.createOscillator(); const grain = this.ctx.createOscillator(); const depth = this.ctx.createGain(); const filter = this.ctx.createBiquadFilter(); const gain = this.ctx.createGain();
+        carrier.type = note.type; carrier.frequency.setValueAtTime(note.from, at); carrier.frequency.exponentialRampToValueAtTime(note.to, end);
+        grain.frequency.setValueAtTime(note.from * note.ratio, at); depth.gain.setValueAtTime(note.from * note.depth, at); depth.gain.exponentialRampToValueAtTime(Math.max(.01, note.from * note.depth * .2), end);
+        filter.type = 'lowpass'; filter.Q.value = 3; filter.frequency.setValueAtTime(note.tone * 1.5, at); filter.frequency.exponentialRampToValueAtTime(note.tone * .6, end);
+        gain.gain.setValueAtTime(.0001, at); gain.gain.exponentialRampToValueAtTime(Math.max(.0002, note.volume * level), at + Math.min(.03, note.duration * .25)); gain.gain.exponentialRampToValueAtTime(.0001, end);
+        grain.connect(depth); depth.connect(carrier.frequency); carrier.connect(filter); filter.connect(gain); gain.connect(this.master);
+        carrier.start(at); grain.start(at); carrier.stop(end + .02); grain.stop(end + .02);
+      }
+    }
+
+    play(name, detail) {
+      if (name === 'cry') { this.cry(detail); return; }
       const sounds = {
-        ui: () => this.tone(620, 0.055, 'square', 0.07, 80),
-        cancel: () => this.tone(280, 0.07, 'triangle', 0.08, -80),
-        hit: () => { this.tone(110, 0.11, 'sawtooth', 0.14, -55); this.tone(70, 0.08, 'square', 0.08, -20); },
-        skill: () => { this.tone(330, 0.2, 'sine', 0.11, 510); this.tone(650, 0.17, 'triangle', 0.07, 180); },
+        ui: () => this.effect(620, 0.055, 'square', 0.07, 80),
+        cancel: () => this.effect(280, 0.07, 'triangle', 0.08, -80),
+        hit: () => { this.effect(110, 0.11, 'sawtooth', 0.14, -55); this.effect(70, 0.08, 'square', 0.08, -20); },
+        skill: () => { this.effect(330, 0.2, 'sine', 0.11, 510); this.effect(650, 0.17, 'triangle', 0.07, 180); },
         heal: () => this.chord([440, 554, 659], 0.26, 'sine', 0.07),
         victory: () => this.chord([392, 523, 659, 784], 0.35, 'triangle', 0.09),
         recruit: () => this.chord([261, 392, 523, 659], 0.5, 'sine', 0.08),
-        portal: () => { this.tone(120, 0.45, 'sine', 0.12, 700); this.tone(900, 0.25, 'triangle', 0.05, -400); },
+        portal: () => { this.effect(120, 0.45, 'sine', 0.12, 700); this.effect(900, 0.25, 'triangle', 0.05, -400); },
+        launch: () => this.effect(180, .34, 'sine', .12, 620),
+        land: () => this.effect(150, .1, 'triangle', .1, -70),
+        lantern: () => this.chord([523, 784], .3, 'sine', .05),
+        gust: () => { this.effect(95, 1.5, 'sine', .07, 60); this.effect(190, 1.2, 'triangle', .025, 110); },
         discovery: () => this.chord([293.66, 440, 587.33], .38, 'sine', .065),
         evolution: () => this.chord([220, 330, 440, 660, 880], 0.75, 'sine', 0.08),
         defeat: () => this.chord([220, 185, 147], 0.45, 'sawtooth', 0.06),
@@ -984,14 +1140,15 @@ import {
       sounds[name]?.();
     }
 
-    update(theme, nowSeconds, reducedMotion = false, active = true) {
+    update(theme, nowSeconds, reducedMotion = false, active = true, scene = null) {
+      if (this.ctx) this.score.update(this.ctx, this.master, active && !this.muted ? scene : null, .75 * this.presentation.music / 100);
       const now = Math.max(0, Number(nowSeconds) || 0);
-      const settingsSignature = `${this.muted}|${Boolean(reducedMotion)}`;
+      const settingsSignature = `${this.muted}|${Boolean(reducedMotion)}|${this.presentation.music}`;
       if (settingsSignature !== this.directorSettingsSignature) {
         this.director.setSettings({
           muted: this.muted,
           master: 1,
-          ambience: .58,
+          ambience: .3 * this.presentation.music / 100,
           sfx: 1,
           reducedMotion,
         });
@@ -1002,7 +1159,8 @@ import {
         this.ambientQueue = [];
         this.director.setTheme(theme, now);
       }
-      if (!active || !this.ctx || this.muted) {
+      // En combat, la partition occupe tout l'espace : l'ambiance aléatoire se retire.
+      if (!active || !this.ctx || this.muted || scene?.march) {
         this.ambientQueue = [];
         this.director.reset(now);
         return;
@@ -1023,174 +1181,6 @@ import {
     ctx.beginPath();
     ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
     ctx.fill();
-    ctx.restore();
-  }
-
-  function drawMonster(ctx, x, y, scale, style, color, facing = 1, stage = 1, t = 0, options = {}) {
-    const bob = Math.sin(t * 3 + x * 0.01) * 2.2 * scale;
-    const pulse = 1 + Math.sin(t * 2.1 + y * 0.01) * 0.03;
-    const s = scale * pulse;
-    const dir = facing >= 0 ? 1 : -1;
-    const outline = options.outline || '#08101a';
-    const light = options.light || '#f6fbff';
-    const dark = options.dark || '#1a2031';
-
-    ctx.save();
-    ctx.translate(x, y + bob);
-    ctx.scale(dir * s, s);
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = outline;
-    ctx.lineWidth = 3 / Math.max(0.5, s);
-
-    const fill = (pathColor = color) => {
-      ctx.fillStyle = pathColor;
-      ctx.fill();
-      ctx.stroke();
-    };
-
-    if (style === 'feral' || style === 'dread') {
-      const dread = style === 'dread' || stage >= 3;
-      ctx.beginPath();
-      ctx.moveTo(-30, 8); ctx.quadraticCurveTo(-18, -24, 10, -22); ctx.quadraticCurveTo(34, -18, 39, 2); ctx.quadraticCurveTo(33, 23, 5, 20); ctx.quadraticCurveTo(-20, 24, -30, 8); fill();
-      ctx.beginPath();
-      ctx.moveTo(18, -17); ctx.lineTo(30, -35 - stage * 2); ctx.lineTo(34, -14); fill(dark);
-      ctx.beginPath();
-      ctx.moveTo(-8, -21); ctx.lineTo(1, -36 - stage * 3); ctx.lineTo(8, -20); fill(dark);
-      ctx.beginPath();
-      ctx.moveTo(-24, 9); ctx.quadraticCurveTo(-48, -2, -43, -20); ctx.quadraticCurveTo(-31, -8, -24, -1); ctx.stroke();
-      const legY = 17;
-      [-16, 12, 27].forEach((lx, index) => {
-        ctx.beginPath(); ctx.moveTo(lx, legY - index * 1.5); ctx.lineTo(lx - 3, 33 + index); ctx.lineTo(lx + 7, 33 + index); ctx.stroke();
-      });
-      ctx.fillStyle = dread ? '#ffffff' : light;
-      ctx.beginPath(); ctx.ellipse(23, -4, 4.5, 3, 0, 0, TAU); ctx.fill();
-      ctx.fillStyle = outline; ctx.beginPath(); ctx.arc(24.5, -4, 1.4, 0, TAU); ctx.fill();
-      if (dread) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2 / s;
-        for (let i = 0; i < 4; i += 1) {
-          ctx.beginPath(); ctx.moveTo(-12 + i * 10, -20); ctx.lineTo(-6 + i * 10, -34 - i * 2); ctx.stroke();
-        }
-        ctx.beginPath(); ctx.moveTo(35, 4); ctx.lineTo(48, 10); ctx.lineTo(36, 15); ctx.fillStyle = '#f6fbff'; ctx.fill(); ctx.stroke();
-      }
-    } else if (style === 'shell' || style === 'titan' || style === 'scarab') {
-      const titan = style === 'titan' || stage >= 3;
-      ctx.beginPath();
-      ctx.ellipse(0, -2, titan ? 34 : 28, titan ? 31 : 24, 0, 0, TAU); fill();
-      ctx.beginPath();
-      ctx.moveTo(-20, -22); ctx.lineTo(0, -35 - stage * 2); ctx.lineTo(20, -22); ctx.lineTo(10, 2); ctx.lineTo(-10, 2); ctx.closePath(); fill(dark);
-      const limb = titan ? 38 : 31;
-      [-1, 1].forEach((side) => {
-        ctx.beginPath(); ctx.moveTo(side * 21, -5); ctx.lineTo(side * limb, 12); ctx.lineTo(side * (limb - 4), 28); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(side * 13, 20); ctx.lineTo(side * 18, 39); ctx.lineTo(side * 5, 39); ctx.stroke();
-      });
-      ctx.fillStyle = light;
-      ctx.beginPath(); ctx.arc(-7, -7, 3.2, 0, TAU); ctx.arc(7, -7, 3.2, 0, TAU); ctx.fill();
-      if (style === 'scarab') {
-        ctx.strokeStyle = hexToRgba(light, .65);
-        ctx.beginPath(); ctx.moveTo(0, -27); ctx.lineTo(0, 20); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(-8, -29); ctx.quadraticCurveTo(-26, -42, -31, -27); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(8, -29); ctx.quadraticCurveTo(26, -42, 31, -27); ctx.stroke();
-      }
-      if (titan) {
-        ctx.strokeStyle = color;
-        ctx.beginPath(); ctx.moveTo(-30, -24); ctx.lineTo(-38, -46); ctx.lineTo(-12, -31); ctx.moveTo(30, -24); ctx.lineTo(38, -46); ctx.lineTo(12, -31); ctx.stroke();
-        ctx.fillStyle = hexToRgba(light, .75);
-        ctx.fillRect(-4, -45, 8, 18);
-      }
-    } else if (style === 'wing' || style === 'seraph' || style === 'bat') {
-      const seraph = style === 'seraph' || stage >= 3;
-      ctx.beginPath();
-      ctx.ellipse(0, -2, seraph ? 18 : 15, seraph ? 25 : 19, 0, 0, TAU); fill();
-      ctx.globalAlpha = .82;
-      [-1, 1].forEach((side) => {
-        ctx.beginPath();
-        ctx.moveTo(side * 8, -12);
-        ctx.quadraticCurveTo(side * (seraph ? 52 : 40), -40, side * (seraph ? 48 : 34), 2);
-        ctx.quadraticCurveTo(side * 30, 30, side * 8, 11);
-        ctx.closePath();
-        ctx.fillStyle = hexToRgba(color, .62);
-        ctx.fill(); ctx.stroke();
-        if (seraph) {
-          ctx.beginPath(); ctx.moveTo(side * 12, 2); ctx.quadraticCurveTo(side * 48, 10, side * 36, 35); ctx.quadraticCurveTo(side * 17, 27, side * 8, 12); ctx.stroke();
-        }
-      });
-      ctx.globalAlpha = 1;
-      ctx.beginPath(); ctx.moveTo(-10, -20); ctx.lineTo(-18, -32); ctx.lineTo(-5, -24); fill(dark);
-      ctx.beginPath(); ctx.moveTo(10, -20); ctx.lineTo(18, -32); ctx.lineTo(5, -24); fill(dark);
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(0, -8, 4, 0, TAU); ctx.fill();
-      ctx.strokeStyle = hexToRgba(light, .72);
-      ctx.beginPath(); ctx.arc(0, -8, seraph ? 19 : 14, 0, TAU); ctx.stroke();
-      if (style === 'bat') {
-        ctx.fillStyle = dark;
-        ctx.beginPath(); ctx.moveTo(-6, 16); ctx.lineTo(0, 27); ctx.lineTo(6, 16); ctx.fill();
-      }
-    } else if (style === 'mystic' || style === 'sovereign') {
-      const sovereign = style === 'sovereign' || stage >= 3;
-      ctx.beginPath();
-      ctx.moveTo(-26, 12); ctx.quadraticCurveTo(-18, -23, 0, -24); ctx.quadraticCurveTo(18, -23, 27, 12); ctx.quadraticCurveTo(12, 29, 0, 23); ctx.quadraticCurveTo(-12, 29, -26, 12); fill();
-      [-1, 1].forEach((side) => {
-        ctx.beginPath(); ctx.moveTo(side * 14, -18); ctx.quadraticCurveTo(side * 26, -42, side * 38, -30); ctx.lineTo(side * 24, -9); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(side * 18, 13); ctx.quadraticCurveTo(side * 42, 18, side * 38, 36); ctx.stroke();
-      });
-      ctx.fillStyle = light;
-      ctx.beginPath(); ctx.moveTo(-9, -6); ctx.lineTo(-2, -10); ctx.lineTo(-4, -1); ctx.closePath(); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(9, -6); ctx.lineTo(2, -10); ctx.lineTo(4, -1); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = hexToRgba(light, .7);
-      ctx.beginPath(); ctx.arc(0, -2, sovereign ? 38 : 30, 0, TAU); ctx.stroke();
-      if (sovereign) {
-        ctx.beginPath(); ctx.arc(0, -2, 49, 0, TAU); ctx.stroke();
-        for (let i = 0; i < 8; i += 1) {
-          const a = (i / 8) * TAU + t * .25;
-          ctx.beginPath(); ctx.moveTo(Math.cos(a) * 40, -2 + Math.sin(a) * 40); ctx.lineTo(Math.cos(a) * 54, -2 + Math.sin(a) * 54); ctx.stroke();
-        }
-      }
-    } else if (style === 'serpent') {
-      ctx.beginPath();
-      ctx.moveTo(-38, 15); ctx.bezierCurveTo(-15, -28, 13, 31, 39, -9); ctx.strokeStyle = color; ctx.lineWidth = 16 / s; ctx.stroke();
-      ctx.strokeStyle = outline; ctx.lineWidth = 3 / s; ctx.stroke();
-      ctx.beginPath(); ctx.ellipse(36, -12, 15, 11, -.2, 0, TAU); fill();
-      ctx.beginPath(); ctx.moveTo(43, -14); ctx.lineTo(55, -20); ctx.lineTo(47, -8); ctx.closePath(); fill(dark);
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(40, -15, 2.8, 0, TAU); ctx.fill();
-      ctx.strokeStyle = hexToRgba(light, .6); ctx.lineWidth = 2 / s;
-      for (let i = -25; i < 22; i += 14) { ctx.beginPath(); ctx.moveTo(i, -3); ctx.lineTo(i + 7, 8); ctx.stroke(); }
-    } else if (style === 'fungus') {
-      ctx.beginPath(); ctx.ellipse(0, 3, 19, 25, 0, 0, TAU); fill(dark);
-      ctx.beginPath(); ctx.ellipse(0, -18, 39, 21, 0, Math.PI, TAU); ctx.quadraticCurveTo(0, 2, -39, -18); fill();
-      ctx.fillStyle = hexToRgba(light, .8);
-      [-20, -4, 14, 25].forEach((px, index) => { ctx.beginPath(); ctx.arc(px, -21 + (index % 2) * 5, 4 + (index % 3), 0, TAU); ctx.fill(); });
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(-6, 4, 3, 0, TAU); ctx.arc(6, 4, 3, 0, TAU); ctx.fill();
-      ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(-10, 24); ctx.lineTo(-17, 37); ctx.moveTo(10, 24); ctx.lineTo(17, 37); ctx.stroke();
-    } else if (style === 'drone') {
-      ctx.beginPath(); ctx.moveTo(-27, -12); ctx.lineTo(0, -28); ctx.lineTo(29, -10); ctx.lineTo(24, 18); ctx.lineTo(-22, 20); ctx.closePath(); fill(dark);
-      ctx.beginPath(); ctx.ellipse(0, -3, 18, 13, 0, 0, TAU); fill();
-      ctx.fillStyle = light; ctx.fillRect(-12, -6, 24, 6);
-      ctx.fillStyle = color; ctx.fillRect(-3, -7, 7, 8);
-      ctx.strokeStyle = color; [-1, 1].forEach((side) => { ctx.beginPath(); ctx.moveTo(side * 20, 8); ctx.lineTo(side * 38, 22); ctx.lineTo(side * 26, 29); ctx.stroke(); });
-      ctx.beginPath(); ctx.moveTo(0, -26); ctx.lineTo(0, -40); ctx.arc(0, -43, 3, 0, TAU); ctx.stroke();
-    } else if (style === 'wraith') {
-      ctx.beginPath(); ctx.moveTo(-24, -22); ctx.quadraticCurveTo(0, -37, 24, -22); ctx.lineTo(18, 17); ctx.lineTo(8, 34); ctx.lineTo(0, 22); ctx.lineTo(-10, 35); ctx.lineTo(-20, 16); ctx.closePath(); fill(hexToRgba(color, .72));
-      ctx.fillStyle = outline; ctx.beginPath(); ctx.ellipse(0, -13, 15, 11, 0, 0, TAU); ctx.fill();
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(-6, -14, 2.6, 0, TAU); ctx.arc(6, -14, 2.6, 0, TAU); ctx.fill();
-      ctx.strokeStyle = hexToRgba(color, .5); ctx.beginPath(); ctx.arc(0, -5, 39, 0, TAU); ctx.stroke();
-    } else if (style === 'mask') {
-      ctx.beginPath(); ctx.ellipse(0, -4, 27, 34, 0, 0, TAU); fill(light);
-      ctx.fillStyle = dark;
-      ctx.beginPath(); ctx.moveTo(-18, -11); ctx.lineTo(-4, -16); ctx.lineTo(-9, -3); ctx.closePath(); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(18, -11); ctx.lineTo(4, -16); ctx.lineTo(9, -3); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = color; ctx.lineWidth = 4 / s; ctx.beginPath(); ctx.arc(0, 6, 12, .2, Math.PI - .2); ctx.stroke();
-      ctx.strokeStyle = hexToRgba(color, .65); ctx.beginPath(); ctx.moveTo(-24, 15); ctx.quadraticCurveTo(-43, 23, -38, 39); ctx.moveTo(24, 15); ctx.quadraticCurveTo(43, 23, 38, 39); ctx.stroke();
-    } else {
-      ctx.beginPath(); ctx.arc(0, 0, 25, 0, TAU); fill();
-      ctx.fillStyle = light; ctx.beginPath(); ctx.arc(-7, -5, 3, 0, TAU); ctx.arc(7, -5, 3, 0, TAU); ctx.fill();
-    }
-
-    if (options.mark) {
-      ctx.strokeStyle = hexToRgba(light, .7);
-      ctx.lineWidth = 1.5 / s;
-      ctx.beginPath(); ctx.arc(0, -3, 48 + stage * 3, 0, TAU); ctx.stroke();
-    }
     ctx.restore();
   }
 
@@ -1223,6 +1213,8 @@ import {
       this.serviceType = null;
       this.battle = null;
       this.partnerTrail = Array.from({ length: 16 }, () => ({ x: 480, y: 380 }));
+      this.walk = 0; this.terrainClock = 0; this.camera = null; this.arrival = null;
+      this.resetMechanics();
       this.particles = [];
       this.worldParticles = Array.from({ length: 70 }, (_, i) => ({
         x: seededNoise(i + 5) * W,
@@ -1242,7 +1234,12 @@ import {
       this.lastRenderTime = 0;
       this.visualGradientCache = new Map();
       this.prefer30Fps = navigator.maxTouchPoints > 0 || window.matchMedia?.('(pointer: coarse)').matches || false;
+      this.wind = 0;
+      this.lightning = 0;
+      this.nextLightning = 6;
+      this.frameCost = { total: 0, count: 0 };
       this.applyAccessibilitySettings();
+      this.initRenderer();
       this.bindUi();
       this.buildStarterCards();
       this.refreshContinueButton();
@@ -1297,6 +1294,8 @@ import {
       DOM.accessibilityButton.addEventListener('click', () => this.openAccessibilityPanel());
       DOM.accessibilityClose.addEventListener('click', () => this.closeAccessibilityPanel());
       DOM.accessibilityPanel.addEventListener('click', (event) => {
+        const presentation = event.target.closest('[data-presentation-setting]');
+        if (presentation) this.cyclePresentationSetting(presentation.dataset.presentationSetting);
         const button = event.target.closest('[data-accessibility-setting]');
         if (!button) return;
         const setting = button.dataset.accessibilitySetting;
@@ -1306,16 +1305,33 @@ import {
       });
       DOM.dialogueSkip.addEventListener('click', () => this.finishDialogue());
       DOM.dialogue.addEventListener('pointerdown', (event) => {
+        this.choicePressed = Boolean(event.target.closest('[data-dialogue-choice]'));
         if (event.target.closest('button')) return;
         this.advanceDialogue();
       });
       DOM.dialogueChoices.addEventListener('click', (event) => {
         const button = event.target.closest('[data-dialogue-choice]');
-        if (!button) return;
+        // L'appui qui termine le texte fait apparaître les choix sous le doigt : son relâchement ne choisit rien.
+        if (!button || (event.detail > 0 && !this.choicePressed)) return;
         const choice = this.dialogueOptions?.choices?.[Number(button.dataset.dialogueChoice)];
         if (choice) this.selectDialogueChoice(choice);
       });
-      DOM.canvas.addEventListener('pointerdown', () => DOM.canvas.focus());
+      DOM.canvas.addEventListener('pointerdown', () => { DOM.canvas.focus(); if (this.mode === 'battle') this.cheer(); });
+      DOM.trialPress.addEventListener('pointerdown', (event) => { event.preventDefault(); this.pressTrialNow(); });
+      // Un lecteur d'écran déclenche un clic sans pointeur ; clavier et doigt sont déjà traités à l'appui.
+      DOM.trialPress.addEventListener('click', (event) => { if (event.detail === 0) this.pressTrialNow(); });
+      DOM.trialSkip.addEventListener('click', () => this.finishTrial(null));
+      DOM.trial.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') { event.preventDefault(); this.finishTrial(null); return; }
+        if (event.target === DOM.trialSkip || ![' ', 'enter', 'e'].includes(event.key.toLowerCase())) return;
+        event.preventDefault(); if (!event.repeat) this.pressTrialNow();
+      });
+      DOM.trial.addEventListener('keyup', (event) => { if (event.key === ' ' && event.target !== DOM.trialSkip) event.preventDefault(); });
+      DOM.battleTactics.addEventListener('pointerdown', (event) => { if (event.target.closest('[data-tactic="cheer"]')) { event.preventDefault(); this.cheer(); } });
+      DOM.battleTactics.addEventListener('click', (event) => {
+        const tactic = event.target.closest('[data-tactic]')?.dataset.tactic;
+        if (tactic === 'cheer' && event.detail === 0) this.cheer(); else if (tactic && tactic !== 'cheer') this.setTactic(tactic);
+      });
       DOM.touchAction.addEventListener('pointerdown', (event) => {
         event.preventDefault();
         this.handleAction();
@@ -1433,7 +1449,8 @@ import {
       document.body.classList.add('game-active');
       document.body.classList.remove('in-battle');
       this.mode = 'world';
-      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x, y: this.state.player.y + 24 }));
+      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x - 26, y: this.state.player.y + 6 }));
+      this.camera = null; this.resetMechanics();
       DOM.starter.classList.add('hidden');
       DOM.title.classList.add('hidden');
       DOM.ending.classList.add('hidden');
@@ -1485,7 +1502,7 @@ import {
         && Object.keys(candidate).every((key) => SAVE_ROOT_KEYS.has(key));
       const partnerNumbers = [
         'level', 'xp', 'maxHp', 'hp', 'maxMp', 'mp', 'power', 'guard', 'spirit', 'speed',
-        'bond', 'discipline', 'morale', 'hunger', 'fatigue', 'careMistakes', 'ageDays', 'rebirths',
+        'bond', 'discipline', 'morale', 'hunger', 'fatigue', 'careMistakes', 'ageDays', 'rebirths', 'weight',
       ];
       const rootNumbers = [
         'createdAt', 'savedAt', 'playSeconds', 'credits', 'timeMinutes', 'lastSleepDay',
@@ -1541,6 +1558,7 @@ import {
         && typeof candidate.arenaEliteRewardClaimed === 'boolean'
         && JSON.stringify(candidate.partnerCare) === JSON.stringify(normalizeCareState(candidate.partnerCare))
         && isArenaCupState(candidate.arenaCups)
+        && isCompanionState(candidate.companion)
         && typeof candidate.finalBossDefeated === 'boolean'
         && Object.values(candidate.settings).every((value) => typeof value === 'boolean')
         && numericRecord(candidate.inventory)
@@ -1571,7 +1589,8 @@ import {
       DOM.starter.classList.add('hidden');
       DOM.hud.classList.remove('hidden');
       DOM.ending.classList.toggle('hidden', this.mode !== 'ending');
-      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x, y: this.state.player.y + 24 }));
+      this.partnerTrail = Array.from({ length: 16 }, () => ({ x: this.state.player.x - 26, y: this.state.player.y + 6 }));
+      this.camera = null; this.resetMechanics();
       this.applyAccessibilitySettings();
       this.ensureDailyContract();
       this.updateHud();
@@ -1685,11 +1704,14 @@ import {
           fatigue: boundedNumber(sourcePartner.fatigue, base.partner.fatigue, { min: 0, max: 100 }),
           careMistakes: boundedInteger(sourcePartner.careMistakes, base.partner.careMistakes, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
           ageDays: boundedInteger(sourcePartner.ageDays, base.partner.ageDays, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
+          weight: boundedNumber(sourcePartner.weight, getIdealWeight(FORMS[sourcePartner.formId]?.stage), WEIGHT_LIMITS),
           rebirths: boundedInteger(sourcePartner.rebirths, base.partner.rebirths, { min: 0, max: SAVE_VALUE_LIMITS.stat }),
           evolutions: uniqueKnown(sourcePartner.evolutions, (formId) => typeof formId === 'string' && hasOwn(FORMS, formId), Object.keys(FORMS).length),
         },
         partnerCare: reconcileCareState(sourcePartner, normalizeCareState(parsed.partnerCare)),
         arenaCups: normalizeArenaCupState(parsed.arenaCups),
+        // Une partie commencée avant le guide n'a pas besoin des premiers pas.
+        companion: normalizeCompanion(parsed.companion, { veteran: recruited.length > 0 || boolFlags.combatTutorialSeen === true }),
         credits: boundedInteger(parsed.credits, base.credits, { min: 0, max: SAVE_VALUE_LIMITS.counter }),
         inventory,
         recruited,
@@ -1833,6 +1855,21 @@ import {
         button.textContent = labels[setting];
         button.setAttribute('aria-pressed', String(active));
       });
+      DOM.accessibilityPanel.querySelectorAll('[data-presentation-setting]').forEach((button) => {
+        button.textContent = describePresentation(this.audio.presentation, button.dataset.presentationSetting);
+      });
+    }
+
+    cyclePresentationSetting(key) {
+      if (!PRESENTATION_OPTIONS.includes(key)) return;
+      this.audio.presentation = cyclePresentation(this.audio.presentation, key);
+      try { gameStorage.setItem(PRESENTATION_KEY, JSON.stringify(this.audio.presentation)); } catch {
+        gameStorage.useMemory();
+        gameStorage.setItem(PRESENTATION_KEY, JSON.stringify(this.audio.presentation));
+      }
+      if (key === 'graphics') this.initRenderer();
+      if (key === 'effects') this.audio.play('ui');
+      this.refreshAccessibilityControls();
     }
 
     openAccessibilityPanel() {
@@ -1965,8 +2002,11 @@ import {
       const reducedMotion = this.getAccessibilitySettings().reducedMotion;
       if (!reducedMotion) this.elapsed += dt;
       this.update(dt);
+      this.updateSky(dt, reducedMotion);
       const renderInterval = reducedMotion || this.prefer30Fps ? 1000 / 30 : 0;
       if (!renderInterval || this.lastRenderTime === 0 || now - this.lastRenderTime >= renderInterval) {
+        this.regulateResolution(now - this.lastRenderTime, renderInterval);
+        this.renderDelta = Math.min(.05, (now - this.lastRenderTime) / 1000);
         this.render();
         this.lastRenderTime = renderInterval
           ? now - ((now - this.lastRenderTime) % renderInterval)
@@ -1985,7 +2025,7 @@ import {
       const reducedMotion = this.getAccessibilitySettings().reducedMotion;
       const audioTheme = MAPS[this.state?.map]?.theme || 'city';
       const audioActive = Boolean(this.state && !['title', 'starter', 'ending'].includes(this.mode));
-      this.audio.update(audioTheme, performance.now() / 1000, reducedMotion, audioActive);
+      this.audio.update(audioTheme, performance.now() / 1000, reducedMotion, audioActive, this.getMusicScene(audioTheme));
       if (reducedMotion) {
         this.flash = 0;
         this.fade = 0;
@@ -2003,6 +2043,7 @@ import {
         this.updateGamepadUi(gamepad, DOM.accessibilityPanel);
         return;
       }
+      if (this.evolution) { this.evolution.time += dt; if (this.evolution.reveal !== null) this.evolution.reveal += dt; }
       // Le dialogue peut couvrir le titre : la modale visible reçoit toujours les commandes.
       if (!DOM.dialogue.classList.contains('hidden')) {
         if (DOM.dialogueChoices.childElementCount) this.updateGamepadUi(gamepad, DOM.dialogue);
@@ -2029,6 +2070,7 @@ import {
         this.checkAchievements();
       }
 
+      if (this.trial) { this.updateTrialUi(dt, gamepad); return; }
       if (!DOM.menu.classList.contains('hidden') || !DOM.service.classList.contains('hidden')) {
         const root = !DOM.menu.classList.contains('hidden') ? DOM.menu : DOM.service;
         this.updateGamepadUi(gamepad, root);
@@ -2043,6 +2085,7 @@ import {
         this.toggleMenu();
         return;
       }
+      if (this.input.consume('c') || gamepad.care) { this.openPartnerCare(); return; }
       if (this.input.consume('e', ' ', 'enter') || gamepad.action) this.handleAction();
       this.updateWorld(dt, gamepad);
       this.updateHud();
@@ -2098,6 +2141,7 @@ import {
     }
 
     updateWorld(dt, gamepad) {
+      this.updateWalkers(dt);
       let mx = 0;
       let my = 0;
       if (this.input.isDown('arrowleft', 'a', 'q', 'left')) mx -= 1;
@@ -2110,8 +2154,15 @@ import {
       if (magnitude > 1) { mx /= magnitude; my /= magnitude; }
 
       const fatiguePenalty = this.state.partner.fatigue > 85 ? .72 : this.state.partner.fatigue > 65 ? .88 : 1;
-      const speed = 150 * fatiguePenalty;
+      // Une course tenue prend de l'élan ; s'arrêter ou changer de carte le remet à zéro.
+      // À portée d'affrontement, la ronde s'arrête : l'adversaire ne s'éloigne pas pendant l'appui.
+      if (this.nearestInteractable?.type === 'enemy') this.patrolHold = (this.patrolHold || 0) + dt;
       const moving = Math.abs(mx) + Math.abs(my) > .08;
+      this.stride = moving ? Math.min(1, this.stride + dt * 1.1) : 0;
+      this.walk = clamp(this.walk + (moving ? dt : -dt) * 7, 0, 1);
+      this.updateAct(dt, moving);
+      const speed = 150 * fatiguePenalty * (1 + Math.max(0, this.stride - .35) * .5);
+      if (this.updateMechanics(dt)) return;
       if (moving) {
         const dx = mx * speed * dt;
         const dy = my * speed * dt;
@@ -2122,8 +2173,7 @@ import {
         this.advanceTime(dt * .78, true);
       }
 
-      this.partnerTrail.unshift({ x: this.state.player.x, y: this.state.player.y });
-      if (this.partnerTrail.length > 18) this.partnerTrail.pop();
+      this.followPlayer();
 
       const interactables = this.getInteractables();
       const nearest = interactables
@@ -2132,6 +2182,89 @@ import {
         .sort((a, b) => a.distance - b.distance)[0] || null;
       this.nearestInteractable = nearest;
       this.updatePrompt(nearest);
+    }
+
+    /** La piste n'avance qu'avec le joueur : à l'arrêt, le partenaire reste à ses côtés. */
+    followPlayer() {
+      const { player } = this.state; const [last] = this.partnerTrail;
+      if (last && Math.hypot(player.x - last.x, player.y - last.y) < 2.4) return;
+      this.partnerTrail.unshift({ x: player.x, y: player.y });
+      if (this.partnerTrail.length > 18) this.partnerTrail.pop();
+    }
+
+    resetMechanics() {
+      this.act = null; this.idle = 0;
+      this.launch = null; this.padLock = null; this.ventSafe = 0; this.stride = 0;
+      this.litLanterns = new Set();
+      this.gustPhase = 'rest';
+      this.terrainClock = GUST.warning + GUST.duration;
+    }
+
+    /** Règles de terrain du secteur. Renvoie vrai pendant un saut, où le joueur ne dirige pas. */
+    updateMechanics(dt) {
+      const mechanic = SECTOR_MECHANICS[this.state.map];
+      if (!mechanic) return false;
+      const { player } = this.state; const reducedMotion = this.getAccessibilitySettings().reducedMotion;
+      this.terrainClock += dt;
+      if (this.launch) {
+        const jump = this.launch;
+        jump.time = Math.min(1, jump.time + (reducedMotion ? 1 : dt / .78));
+        player.x = lerp(jump.from.x, jump.to.x, jump.time); player.y = lerp(jump.from.y, jump.to.y, jump.time);
+        this.followPlayer(); this.nearestInteractable = null; this.updatePrompt(null);
+        if (jump.time >= 1) { this.launch = null; this.padLock = jump.to; this.audio.play('land'); this.spawnParticles(player.x, player.y + 14, MAPS[this.state.map].accent, 12, 60); }
+        return true;
+      }
+      if (mechanic.type === 'pads') {
+        if (this.padLock && Math.hypot(player.x - this.padLock.x, player.y - this.padLock.y) > PAD_RADIUS + 10) this.padLock = null;
+        const pad = !this.padLock && mechanic.pads.find((entry) => Math.hypot(player.x - entry.x, player.y - entry.y) < PAD_RADIUS);
+        if (pad) { this.launch = { from: { x: player.x, y: player.y }, to: pad.to, time: 0 }; player.facing = pad.to.x > pad.x ? 'right' : 'left'; this.audio.play('launch'); this.spawnParticles(player.x, player.y + 12, '#bcff8d', 16, 80); }
+      } else if (mechanic.type === 'gust') {
+        const cycle = getCycle(this.terrainClock, GUST);
+        if (cycle.phase === 'warning' && this.gustPhase !== 'warning') this.audio.play('gust');
+        this.gustPhase = cycle.phase;
+        // Réduction des animations : le vent reste visible mais ne déplace plus personne.
+        if (cycle.power > 0 && !reducedMotion && !isSheltered(player.x, player.y, mechanic.direction, this.getObstacles(), isSolid)) this.tryMove(mechanic.direction * GUST.force * cycle.power * dt, 0);
+      } else if (mechanic.type === 'lanterns') {
+        mechanic.points.forEach((point, index) => {
+          if (this.litLanterns.has(index) || Math.hypot(player.x - point.x, player.y - point.y) > LANTERN_RADIUS) return;
+          this.litLanterns.add(index); this.audio.play('lantern'); this.spawnParticles(point.x, point.y - 14, '#ffd59a', 14, 55);
+          if (this.litLanterns.size === mechanic.points.length && !this.state.flags[secretFlag(this.state.map)]) this.toast('Les trois veilleuses brûlent : un écho enfoui se révèle.', 3200);
+        });
+      } else if (mechanic.type === 'vents') {
+        this.ventSafe = Math.max(0, this.ventSafe - dt);
+        mechanic.points.forEach((point, index) => {
+          const dx = player.x - point.x; const dy = player.y - point.y; const distance = Math.hypot(dx, dy);
+          if (this.ventSafe > 0 || distance > VENT.radius || getVentCycle(this.terrainClock, index).phase !== 'active') return;
+          this.ventSafe = 1.2; this.shake = .35; this.audio.play('hit');
+          const p = this.state.partner; p.hp = Math.max(1, Math.round(p.hp - p.maxHp * .05));
+          for (let step = 0; step < 12; step += 1) { this.tryMove((dx / (distance || 1) || 0) * 3.4, 0); this.tryMove(0, (distance ? dy / distance : 1) * 3.4); }
+          this.toast(`Purge de vapeur : ${p.name} encaisse le choc. Attendez l’arrêt du jet.`, 2200);
+        });
+      }
+      return false;
+    }
+
+    isSecretVisible(mapId) {
+      if (!SECTOR_SECRETS[mapId] || this.state.flags[secretFlag(mapId)]) return false;
+      const mechanic = SECTOR_MECHANICS[mapId];
+      return mechanic.type !== 'lanterns' || this.litLanterns.size === mechanic.points.length;
+    }
+
+    collectSecret(mapId) {
+      if (!this.isSecretVisible(mapId)) return;
+      const secret = SECTOR_SECRETS[mapId]; const { region, accent } = MAPS[mapId];
+      this.state.flags[secretFlag(mapId)] = true;
+      this.state.credits += 20;
+      this.state.partner.bond = clamp(this.state.partner.bond + 1, 0, 100);
+      const found = countSecrets(this.state.flags, region);
+      const lines = [secret.text, `Écho enfoui recueilli · ${found}/5 dans cette région · ${countSecrets(this.state.flags)}/${SECRET_COUNT} au total. +20 crédits, +1 lien.`];
+      if (found === 5) {
+        this.state.credits += 80; this.state.inventory.stimulant += 1;
+        lines.push('Les cinq échos de la région se répondent enfin. +80 crédits et un stimulant de veille.');
+      }
+      this.audio.play('discovery'); this.spawnParticles(secret.x, secret.y, accent, 26, 90);
+      this.saveGame(false);
+      this.showDialogue(secret.title.toUpperCase(), lines, () => DOM.canvas.focus());
     }
 
     tryMove(dx, dy) {
@@ -2164,6 +2297,9 @@ import {
       if (!this.state) return [];
       const list = [];
       const map = MAPS[this.state.map];
+      for (const spot of this.getForage()) list.push({ type: 'forage', id: spot.id, x: spot.x, y: spot.y, range: 32, label: `Cueillir · ${ITEMS[spot.item].name}`, data: spot });
+      const shore = FISHING_SPOTS[map.id];
+      if (shore) list.push({ type: 'fishing', id: 'fishing', x: shore.x, y: shore.y, range: 30, label: 'Pêcher · 20 minutes', data: shore });
       if (map.id === 'city') {
         list.push({ type: 'core', id: 'core', x: 480, y: 275, range: 72, label: 'Consulter le Cœur de Nox Arca' });
         for (const residentId of this.state.recruited) {
@@ -2176,6 +2312,15 @@ import {
             range: 58, label: `${building.label} · ${resident.name}`,
           });
         }
+        if (this.state.recruited.length >= 2) {
+          list.push({ type: 'gathering', id: 'gathering', x: 580, y: 348, range: 34, label: 'Écouter les habitants' });
+        }
+        const routine = this.getRoutine();
+        for (const [id, { act, spot, partner }] of Object.entries(routine)) {
+          if (act === 'meet' && id < partner) list.push({ type: 'meeting', id: `meet_${id}`, x: (spot.x + routine[partner].spot.x) / 2, y: spot.y, range: 40, label: `Écouter ${RESIDENTS[id].name} et ${RESIDENTS[partner].name}`, data: [id, partner] });
+        }
+        const event = getCityEvent(this.state);
+        if (event?.open) list.push({ type: 'city-event', id: `event_${event.id}`, ...EVENT_SPOT, range: 44, label: event.label });
         for (const portal of this.getCityPortals()) list.push(portal);
       } else {
         if (map.exit) {
@@ -2246,11 +2391,12 @@ import {
         if (map.shard && shardReady && !this.state.flags[shardFlag]) {
           list.push({ type: 'shard', id: shardFlag, x: map.shard.x, y: map.shard.y, range: 48, label: `Recueillir : ${map.shard.name}`, data: map.shard });
         }
+        if (this.isSecretVisible(map.id)) list.push({ type: 'secret', id: secretFlag(map.id), x: SECTOR_SECRETS[map.id].x, y: SECTOR_SECRETS[map.id].y, range: SECRET_RADIUS, label: 'Recueillir l’écho enfoui' });
         for (const resident of Object.values(RESIDENTS)) {
           if (resident.map !== map.id || this.state.recruited.includes(resident.id)) continue;
           list.push({ type: 'resident', id: resident.id, x: resident.x, y: resident.y, range: 62, label: `Parler à ${resident.name}`, data: resident });
         }
-        for (const patrol of map.patrols || []) {
+        for (const patrol of this.getPatrols(map)) {
           if (!this.isPatrolActive(patrol.id)) continue;
           const position = this.getPatrolPosition(patrol);
           list.push({ type: 'enemy', id: patrol.id, x: position.x, y: position.y, range: 52, label: `Affronter ${patrol.name}`, data: patrol });
@@ -2294,7 +2440,7 @@ import {
         this.advanceDialogue();
         return;
       }
-      if (!DOM.menu.classList.contains('hidden') || !DOM.service.classList.contains('hidden')) return;
+      if (this.trial || !DOM.menu.classList.contains('hidden') || !DOM.service.classList.contains('hidden')) return;
       const entity = this.nearestInteractable;
       if (!entity) return;
       this.audio.play('ui');
@@ -2303,6 +2449,12 @@ import {
       } else if (entity.type === 'building') {
         const resident = RESIDENTS[entity.id];
         if (resident) this.openService(resident.service, resident.name);
+      } else if (entity.type === 'meeting') {
+        this.hearResidents(...entity.data);
+      } else if (entity.type === 'city-event') {
+        this.openCityEvent();
+      } else if (entity.type === 'gathering') {
+        this.listenToCity();
       } else if (entity.type === 'portal') {
         if (!entity.unlocked) {
           if (entity.target === 'void') this.toast('Il faut 100 points de cité, les quatre Éclats et Khepri-7 pour briser le dernier sceau.', 3800);
@@ -2335,9 +2487,244 @@ import {
         this.startBattle(this.makeEnemy(entity.data));
       } else if (entity.type === 'shard') {
         this.collectShard(entity.data);
+      } else if (entity.type === 'secret') {
+        this.collectSecret(this.state.map);
       } else if (entity.type === 'boss') {
         this.startFinalBattle();
+      } else if (entity.type === 'forage') {
+        this.collectForage(entity.data);
+      } else if (entity.type === 'fishing') {
+        this.goFishing();
       }
+    }
+
+    isNight() { return getSun(this.state.timeMinutes).daylight < .4; }
+
+    getMusicScene(place) {
+      if (!this.state) return null;
+      const enemy = this.battle?.enemy;
+      const event = this.state.map === 'city' && !enemy ? getCityEvent(this.state) : null;
+      const tune = this.evolution ? (this.evolution.reveal === null ? 'cocon' : 'eclosion') : event?.live ? event.id : null;
+      return makeScene({ place, tune, night: this.isNight(), stage: Math.floor(this.state.recruited.length / 4),
+        march: enemy ? (enemy.final ? 'finale' : enemy.boss || enemy.guardianFlag ? 'guardian' : 'battle') : null });
+    }
+
+    /** Lance un geste de vie visible ; il attend la fermeture des menus et cède au premier pas. */
+    startAct(id, extra = {}) { this.act = { id, time: 0, seconds: ACT_SECONDS[id], ...extra }; }
+
+    updateAct(dt, moving) {
+      if (moving) { this.act = null; this.idle = 0; return; }
+      if (this.act) {
+        this.act.time += dt;
+        // Un sommeil spontané dure tant que le joueur ne bouge pas.
+        if (this.act.time >= this.act.seconds && !(this.act.id === 'sleep' && this.act.idle)) { this.act = null; this.idle = 0; }
+        return;
+      }
+      this.idle = (this.idle || 0) + dt;
+      if (this.idle < IDLE_DELAY) return;
+      this.idle = 0;
+      const { partner, companion, timeMinutes } = this.state; const id = chooseIdleAct(partner, companion.life, timeMinutes);
+      if (id) this.startAct(id, { idle: true });
+    }
+
+    /** Le partenaire parle par sa forme ; son nom reste sa signature d'une forme à l'autre. */
+    partnerCry(mood) {
+      const p = this.state.partner; const form = FORMS[p.formId];
+      this.audio.play('cry', planCry(form?.style, p.name, { mood, stage: form?.stage }));
+    }
+
+    enemyCry(enemy, mood) {
+      this.audio.play('cry', planCry(enemy.style, enemy.name, { mood, stage: enemy.boss || enemy.defeatFlag ? 3 : enemy.level > 5 ? 2 : 1 }));
+    }
+
+    /** Ne sauvegarde pas : l'action en cours enregistre son résultat complet, jamais une étape intermédiaire. */
+    noteStep(id) {
+      const { guide } = this.state.companion; const result = recordStep(guide, id);
+      if (!result) return;
+      this.audio.play('lantern');
+      if (result === 'finished') { this.state.inventory.bivouac += 1; this.toast('Premiers pas terminés. La route est à toi. +1 Tente d’écho.', 4600); }
+      this.updateHud();
+    }
+
+    getPatrols(map) {
+      return [...(map.patrols || []), ...getWanderers(map.id, this.state.timeMinutes)];
+    }
+
+    /** Points d'intérêt à laisser dégagés, pour le décor comme pour la cueillette. */
+    getClearPoints(map) {
+      const mechanic = SECTOR_MECHANICS[map.id];
+      return [
+        ...(map.openings || []).map((point) => ({ ...point, range: 58 })),
+        ...(map.id === 'city' ? this.getCityPortals().map(({ x, y }) => ({ x, y, range: 52 })) : []),
+        ...[map.sanctuary, map.guardian, map.shard, map.boss, SECTOR_SECRETS[map.id], FISHING_SPOTS[map.id]].filter(Boolean),
+        ...(map.events || []).map(({ trigger }) => trigger),
+        ...(mechanic?.points || mechanic?.pads || []),
+      ];
+    }
+
+    getForage() {
+      const { day } = formatTime(this.state.timeMinutes); const map = MAPS[this.state.map]; const key = `${map.id}|${day}`;
+      if (this.forageKey !== key) {
+        this.forageKey = key;
+        const city = map.id === 'city';
+        const obstacles = [...(map.obstacles || []), ...(city ? [...Object.values(BUILDINGS), { x: 420, y: 215, w: 120, h: 130 }] : [])];
+        const residents = Object.values(RESIDENTS).filter((resident) => resident.map === map.id);
+        // Rondes et Errants gardent leur espace, sinon une seule touche hésiterait entre cueillir et combattre.
+        const rounds = (map.patrols || []).flatMap((patrol) => (patrol.path || [patrol]).flatMap((point, index, path) => {
+          const next = path[(index + 1) % path.length]; return [point, { x: (point.x + next.x) / 2, y: (point.y + next.y) / 2 }];
+        }));
+        this.forageSpots = getForageSpots(map.id, getMapRegionId(map.id), day, getOpenGround(map, obstacles), [...this.getClearPoints(map), ...rounds, ...WANDERERS.filter(({ sectorId }) => sectorId === map.id), ...residents, ...(city ? [{ x: 580, y: 348 }] : [])]);
+      }
+      const { forage } = this.state.companion;
+      return forage.day === day ? this.forageSpots.filter(({ id }) => !forage.taken.includes(id)) : this.forageSpots;
+    }
+
+    collectForage(spot) {
+      const { forage } = this.state.companion; const { day } = formatTime(this.state.timeMinutes);
+      if (forage.day !== day) { forage.day = day; forage.taken.length = 0; }
+      if (forage.taken.includes(spot.id)) return;
+      forage.taken.push(spot.id);
+      this.state.inventory[spot.item] = Number(this.state.inventory[spot.item] || 0) + 1;
+      const favourite = favouriteFood(FORMS[this.state.partner.formId]?.style) === spot.item;
+      this.audio.play('lantern'); this.spawnParticles(spot.x, spot.y, '#b9ffb0', 14, 60);
+      this.toast(`${ITEMS[spot.item].name} ramassée${favourite ? ` · ${this.state.partner.name} la réclame déjà !` : '.'}`, 2400);
+      this.noteStep('forage');
+      this.saveGame(false);
+    }
+
+    goFishing() {
+      const { forage } = this.state.companion;
+      this.openTrial('LIGNE CLAIRE', 'Ferre quand le reflet traverse la zone claire. Les espèces rares demandent un geste sûr, certaines la nuit.', forage.casts, (hits) => {
+        const region = getMapRegionId(this.state.map); const night = getSun(this.state.timeMinutes).daylight < .4;
+        this.advanceTime(20);
+        const caught = catchFish(region, hits ?? 1, forage.casts, night);
+        forage.casts += 1; this.noteStep('fish');
+        if (!caught) this.toast('La ligne revient vide. L’eau se referme sans rancune.', 2600);
+        else {
+          const first = !forage.fish[caught.id];
+          forage.fish[caught.id] = (forage.fish[caught.id] || 0) + 1;
+          this.state.inventory.glintfish += 1;
+          if (first) this.state.credits += 20 + caught.rarity * 20;
+          this.audio.play(first ? 'discovery' : 'lantern');
+          this.toast(first ? `Nouvelle espèce : ${caught.name} ! +${20 + caught.rarity * 20} crédits. ${caught.text}` : `${caught.name} · +1 Poisson-verre.`, first ? 4600 : 2400);
+        }
+        this.updateHud(); this.saveGame(false);
+      });
+    }
+
+    openTrial(title, text, seed, onDone) {
+      this.trial = createTrial({ seed });
+      this.trialDone = onDone; this.trialExit = .7;
+      DOM.trialTitle.textContent = title; DOM.trialText.textContent = text;
+      DOM.trial.classList.remove('hidden');
+      this.renderTrial();
+      requestAnimationFrame(() => DOM.trialPress.focus());
+    }
+
+    pressTrialNow() {
+      const result = this.trial && pressTrial(this.trial);
+      if (!result) return;
+      this.audio.play(result === 'hit' ? 'lantern' : 'cancel');
+      this.announce(result === 'hit' ? 'Réussi.' : 'Manqué.');
+      this.renderTrial();
+    }
+
+    updateTrialUi(dt, gamepad) {
+      if (gamepad.action) this.pressTrialNow();
+      if (gamepad.cancel) { this.finishTrial(null); return; }
+      updateTrial(this.trial, dt);
+      this.renderTrial();
+      if (this.trial.done && (this.trialExit -= dt) <= 0) this.finishTrial(this.trial.hits);
+    }
+
+    renderTrial() {
+      const { trial } = this;
+      DOM.trialTrack.style.setProperty('--cursor', trial.cursor); DOM.trialTrack.style.setProperty('--zone', trial.zone); DOM.trialTrack.style.setProperty('--width', trial.width);
+      DOM.trialTrack.dataset.last = trial.pause > 0 && trial.last ? trial.last : '';
+      DOM.trialPips.textContent = Array.from({ length: trial.rounds }, (_, index) => (index < trial.hits ? '◆' : index < trial.round ? '◇' : '·')).join(' ');
+    }
+
+    /** `hits` vaut null quand l'épreuve est passée sans rythme : l'activité donne alors son résultat de base. */
+    finishTrial(hits) {
+      if (!this.trial) return;
+      const done = this.trialDone;
+      this.trial = null; this.trialDone = null;
+      DOM.trial.classList.add('hidden');
+      done(hits);
+      if (DOM.service.classList.contains('hidden')) DOM.canvas.focus(); else DOM.serviceContent.querySelector('button:not(:disabled)')?.focus();
+    }
+
+    getRoutine() {
+      return getRoutine(this.state.recruited, this.state.timeMinutes, this.state.companion.district.choices);
+    }
+
+    updateWalkers(dt) {
+      if (this.state.map !== 'city') return;
+      const goals = {};
+      for (const [id, { spot }] of Object.entries(this.getRoutine())) {
+        const { x, y, w, h } = BUILDINGS[RESIDENTS[id].building];
+        goals[id] = spot || { x: x + w / 2, y: y + h + 23 };
+      }
+      stepWalkers(this.walkers ||= {}, goals, this.getObstacles(), dt, this.getAccessibilitySettings().reducedMotion);
+    }
+
+    announceCityEvent() {
+      const event = getCityEvent(this.state);
+      if (event && !event.done && !event.over) this.toast(`${event.live ? 'En ce moment' : `Aujourd’hui, ${event.from} h – ${event.to} h`} : ${event.name}. ${event.text}`, 5200);
+    }
+
+    openCityEvent() {
+      const event = getCityEvent(this.state);
+      if (!event?.open) return;
+      const { partner: p } = this.state;
+      const settle = (message) => {
+        finishEvent(event, this.state); this.checkAchievements(); this.updateHud(); this.saveGame(false); this.toast(message, 4200); DOM.canvas.focus();
+      };
+      const volunteers = getVolunteers(this.state.recruited, event.day, (id) => Number(hasFriend(id, this.state)));
+      const offer = {
+        fete: { pages: ['Des lanternes entre les toits, une table trop longue, et personne ne sait qui a commencé à chanter.', `${p.name} a déjà repéré les plats.`], label: 'Faire la fête · 1 heure', go: () => {
+          this.advanceTime(60);
+          p.hunger = clamp(p.hunger - 25 - event.refuge, 0, 100); p.morale = clamp(p.morale + 14, 0, 100); p.bond = clamp(p.bond + 1.5 + event.refuge * .1, 0, 100);
+          this.startAct('play'); this.partnerCry('joy');
+          settle(`${p.name} s’en souviendra : repas partagé, moral et lien en hausse.`);
+        } },
+        marche: { pages: [`Les étals débordent. Jusqu’à ${event.to} h, le Bazar vend ${15 + event.essor} % moins cher.`, `Lot du jour, unique : ${Object.keys(MARKET_LOT.items).map((id) => ITEMS[id].name).join(', ')}.`], label: `Acheter le lot · ${MARKET_LOT.price} crédits`, go: () => {
+          if (!this.spendCredits(MARKET_LOT.price)) return;
+          for (const [id, count] of Object.entries(MARKET_LOT.items)) this.state.inventory[id] = Math.min(SAVE_VALUE_LIMITS.counter, (this.state.inventory[id] || 0) + count);
+          settle('Lot du jour acheté. Les remises du Bazar durent jusqu’à la fin du marché.');
+        } },
+        alerte: { pages: [`${event.foe?.name} a franchi les portes avec la nuit. ${event.foe?.text}`, 'Tu peux la repousser. Si tu échoues, les habitants prendront le relais : tu ne perdras rien.'], label: 'Y aller seul', helpers: volunteers.map((id) => ({ id, label: `Avec ${RESIDENTS[id].name} · ${HELPERS[id].text}` })), go: (helper) => {
+          const enemy = this.makeEnemy({ ...event.foe, level: Math.max(3, p.level) }, { patrolId: null });
+          for (const [key, factor] of Object.entries(event.foe.factors)) enemy[key] = Math.round(enemy[key] * factor);
+          // Un partenaire évolué abat un ennemi ordinaire en deux coups : l'intrus tient assez pour laisser agir le renfort.
+          enemy.maxHp = Math.round(enemy.maxHp * clamp(p.level * .38 - .3, 1.2, 3)); enemy.power = Math.round(enemy.power * (p.level < 11 ? 1 + p.level * .03 : 1));
+          enemy.hp = enemy.maxHp; enemy.cityAlert = true; enemy.helper = volunteers.includes(helper) ? helper : null; enemy.credits = 50 + p.level * 10; this.startBattle(enemy);
+        } },
+      }[event.id];
+      this.showDialogue(event.name, offer.pages, null, {
+        choicePrompt: event.text, choices: [...(offer.helpers || []), { id: 'go', label: offer.label }, { id: 'later', label: 'Plus tard' }],
+        onChoice: (choice) => { if (choice.id === 'later') DOM.canvas.focus(); else offer.go(choice.id); },
+      });
+    }
+
+    /** L'épisode est acquis et enregistré avant l'affichage : fermer le dialogue ne perd rien. */
+    hearResidents(a, b) {
+      const heard = hearMeeting(a, b, this.state, formatTime(this.state.timeMinutes).day);
+      if (!heard) return;
+      const pages = heard.lines.map(([id, text]) => `${RESIDENTS[id].name} — « ${text} »`);
+      if (heard.completed) {
+        this.state.credits = Math.min(SAVE_VALUE_LIMITS.counter, this.state.credits + FRIENDSHIP_REWARD);
+        pages.push(`${FRIENDSHIPS[heard.id].memory} Amitié scellée : +${FRIENDSHIP_REWARD} crédits, et un renfort plus efficace lors des alertes.`);
+        this.checkAchievements();
+      }
+      this.updateHud(); this.saveGame(false);
+      this.showDialogue(`${heard.title.toUpperCase()} · ${heard.episode}/3`, pages, () => DOM.canvas.focus());
+    }
+
+    listenToCity() {
+      const lines = getCityConversation(this.state.recruited, this.state.timeMinutes, this.getWeather().id);
+      if (!lines) return;
+      this.showDialogue('PLACE DU CŒUR', lines.map(([id, text]) => `${RESIDENTS[id].name} — « ${text} »`), () => DOM.canvas.focus());
     }
 
     changeMap(target, x = null, y = null, facing = null, timeCost = 18) {
@@ -2356,13 +2743,21 @@ import {
         this.audio.play('discovery');
       }
       this.state.sectorVisits[resolvedTarget] = Number(this.state.sectorVisits[resolvedTarget] || 0) + 1;
-      this.partnerTrail = Array.from({ length: 18 }, () => ({ x: this.state.player.x, y: this.state.player.y + 22 }));
+      this.partnerTrail = Array.from({ length: 18 }, () => ({ x: this.state.player.x - 26, y: this.state.player.y + 6 }));
       this.advanceTime(timeCost);
       this.nearestInteractable = null;
       this.updatePrompt(null);
+      this.resetMechanics();
+      this.walkers = null;
       const map = MAPS[resolvedTarget];
-      const sectorLabel = map.region ? ` · Secteur ${map.sectorIndex}/${map.sectorCount}` : '';
-      this.toast(`${map.name}${sectorLabel}`, 2200);
+      const sectorLabel = map.region ? `${map.regionName} · Secteur ${map.sectorIndex}/${map.sectorCount}` : 'Point de reconstruction';
+      this.camera = null;
+      this.arrival = { time: 0, title: map.name, subtitle: sectorLabel, line: map.ambience || '' };
+      this.announce(`${map.name}. ${sectorLabel}`);
+      const rare = getWanderers(map.id, this.state.timeMinutes).find(({ id }) => this.isPatrolActive(id));
+      if (rare) this.enemyCry(rare, 'call');
+      if (resolvedTarget === 'city') this.announceCityEvent();
+      if (rare) this.toast(`Présence rare : ${rare.name}. ${rare.text}`, 4600);
       this.saveGame(false);
       if (map.region && !this.state.flags.expeditionTutorialSeen) {
         this.state.flags.expeditionTutorialSeen = true;
@@ -2624,16 +3019,17 @@ import {
 
     getPatrolPosition(patrol) {
       if (!Array.isArray(patrol?.path) || patrol.path.length < 2 || this.getAccessibilitySettings().reducedMotion) {
-        return { x: patrol.x, y: patrol.y };
+        return { x: patrol.x, y: patrol.y, facing: 1 };
       }
       const seed = [...patrol.id].reduce((sum, char) => sum + char.charCodeAt(0), 0) * .013;
-      const cursor = (this.elapsed * .13 + seed) % patrol.path.length;
+      const cursor = ((this.elapsed - (this.patrolHold || 0)) * .13 + seed) % patrol.path.length;
       const index = Math.floor(cursor);
       const nextIndex = (index + 1) % patrol.path.length;
       const amount = cursor - index;
       return {
         x: lerp(patrol.path[index].x, patrol.path[nextIndex].x, amount),
         y: lerp(patrol.path[index].y, patrol.path[nextIndex].y, amount),
+        facing: patrol.path[nextIndex].x >= patrol.path[index].x ? 1 : -1,
       };
     }
 
@@ -2749,13 +3145,19 @@ import {
       this.state.recruited.push(id);
       this.state.inventory.ration += 1;
       const finalGateOpened = this.checkRegionUnlocks(false);
+      this.noteStep('recruit');
       this.checkAchievements();
       if (!deferSave) this.saveGame(false);
       // La présentation est facultative : quitter pendant le récit ne perd aucun service ni accès.
       const present = () => {
-        this.audio.play('recruit');
+        this.audio.play('recruit'); this.enemyCry(resident, 'joy');
         this.flash = 1;
-        this.showDialogue(resident.name, [resident.recruit, `Nouveau service à Nox Arca : ${BUILDINGS[resident.building]?.label || resident.title}.`], () => {
+        const welcome = getWelcome(id, this.state.recruited);
+        this.showDialogue(resident.name, [
+          resident.recruit,
+          `Nouveau service à Nox Arca : ${BUILDINGS[resident.building]?.label || resident.title}. ${RESIDENT_RECORDS[id].change}`,
+          ...(welcome ? [`${RESIDENTS[welcome.speakerId].name} — « ${welcome.text} »`] : []),
+        ], () => {
           this.toast(`${resident.name} a rejoint Nox Arca · Cité ${this.getCityScore()}.`, 3200);
           if (finalGateOpened) this.showFinalUnlockDialogue();
           else DOM.canvas.focus();
@@ -2936,13 +3338,21 @@ import {
       });
       Object.assign(p, care.partner);
       this.state.partnerCare = care.careState;
+      const { life } = this.state.companion;
+      if (advanceLife(p, life, minutes, options.resting === true)) this.toast(`${p.name} n’a pas pu se retenir. Un mot juste l’aidera à prévenir la prochaine fois.`, 4200);
       if (care.events.length) {
-        this.toast('Un besoin est resté urgent trop longtemps. Nourris ou repose ton partenaire pour apaiser cet épisode.', 5200);
+        life.dissonant = true;
+        this.toast('Un besoin est resté urgent trop longtemps : la dissonance gagne ton partenaire. Nourris-le, repose-le, puis soigne-le.', 5200);
       }
+      const mood = getMood(p, life, this.state.timeMinutes)?.id; const need = ['ill', 'charge', 'hungry', 'tired'].includes(mood) ? mood : null;
+      if (need && need !== this.lastNeed) this.partnerCry('sad');
+      this.lastNeed = need;
       const currentDay = formatTime(this.state.timeMinutes).day;
       if (currentDay > previousDay) {
         p.ageDays = Math.min(SAVE_VALUE_LIMITS.stat, p.ageDays + currentDay - previousDay);
+        if (this.state.map === 'city') this.announceCityEvent();
         if (p.ageDays === 10) this.toast('Ton partenaire atteint la maturité. Le Cœur peut désormais préparer une renaissance volontaire.', 4200);
+        if (p.ageDays >= 20 && p.ageDays - (currentDay - previousDay) < 20) this.toast(`${p.name} entre dans son crépuscule. Il se fatigue plus vite, mais une renaissance transmettrait davantage.`, 5200);
       }
     }
 
@@ -2955,6 +3365,8 @@ import {
       this.dialogueQueue = normalized.filter(Boolean).map(String);
       this.dialogueCallback = callback;
       this.dialogueOptions = options;
+      this.evolution = options.evolution || null;
+      document.body.classList.toggle('in-cinema', Boolean(this.evolution));
       DOM.dialogueSpeaker.textContent = speaker || 'INCONNU';
       DOM.dialogueChoices.innerHTML = '';
       DOM.dialogueSkip.disabled = false;
@@ -2971,6 +3383,15 @@ import {
         return;
       }
       DOM.dialogueText.textContent = this.dialogueQueue[0];
+      if (this.evolution && this.evolution.reveal === null && this.dialogueQueue.length === 1) {
+        this.evolution.reveal = 0; this.flash = .8; this.audio.play('evolution'); this.partnerCry('joy');
+      }
+    }
+
+    /** À appeler juste après applyEvolution : la scène suit les pages du dialogue. */
+    getEvolutionScene(target) {
+      const actor = (id) => ({ id, name: FORMS[id].name, style: FORMS[id].style, color: FORMS[id].color, stage: FORMS[id].stage });
+      return { from: actor(this.evolvedFrom), to: actor(target), time: 0, reveal: null };
     }
 
     advanceDialogue() {
@@ -3001,6 +3422,7 @@ import {
       const callback = this.dialogueCallback;
       this.dialogueCallback = null;
       this.dialogueOptions = {};
+      this.evolution = null; document.body.classList.remove('in-cinema');
       if (typeof callback === 'function') callback();
       else this.restoreFocus();
     }
@@ -3050,7 +3472,7 @@ import {
     }
 
     toggleMenu() {
-      if (!this.state || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
+      if (!this.state || this.trial || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
       const opening = DOM.menu.classList.contains('hidden');
       if (opening) {
         this.lastFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : DOM.canvas;
@@ -3067,7 +3489,7 @@ import {
     }
 
     openPartnerCare() {
-      if (!this.state || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
+      if (!this.state || this.trial || this.mode !== 'world' || !DOM.dialogue.classList.contains('hidden')) return;
       this.lastFocusedElement = DOM.needText;
       this.serviceType = null;
       DOM.service.classList.add('hidden');
@@ -3094,17 +3516,18 @@ import {
       const form = FORMS[p.formId] || FORMS.mote_feral;
       const cityRank = this.getCityRank();
       const needs = describePartnerNeeds(p, this.state.partnerCare);
-      const activeNeeds = needs.filter((entry) => entry.severity !== 'stable');
+      const activeNeeds = needs.filter((entry) => entry.severity !== 'stable'); const mood = getMood(p, this.state.companion.life, this.state.timeMinutes);
       const need = activeNeeds.length
         ? activeNeeds.map((entry) => entry.id === 'hunger' ? 'Faim' : 'Fatigue').join(' + ') + ' · soins'
-        : (p.morale >= 82 ? 'Inspiré · soins' : 'Stable · soins');
-      const needSeverity = activeNeeds[0]?.severity || 'stable';
+        : mood?.id === 'ill' ? 'Dissonance · soins' : mood?.id === 'charge' ? 'Trop-plein · soins' : (p.morale >= 82 ? 'Inspiré · soins' : 'Stable · soins');
+      const needSeverity = activeNeeds[0]?.severity || (['ill', 'charge'].includes(mood?.id) ? 'warning' : 'stable');
       const mapName = MAPS[this.state.map]?.name || 'NOX ARCA';
-      const clock = formatTime(this.state.timeMinutes).label;
+      const weather = this.getWeather();
+      const clock = `${formatTime(this.state.timeMinutes).label} · ${weather.icon} ${weather.name}`;
       const objective = this.getObjective();
       const signature = [
         this.mode, p.name, p.formId, Math.ceil(p.hp), p.maxHp, Math.ceil(p.mp), p.maxMp,
-        p.level, Math.round(p.bond), need, needSeverity, Math.round(p.hunger), Math.round(p.fatigue), mapName, clock, this.getCityScore(), cityRank.level, objective,
+        p.level, this.state.companion.guide.done.length, this.state.companion.guide.off, Math.round(p.bond), need, needSeverity, Math.round(p.hunger), Math.round(p.fatigue), mapName, clock, this.getCityScore(), cityRank.level, objective,
       ].join('|');
       if (signature === this.lastHudSignature) return;
       this.lastHudSignature = signature;
@@ -3124,6 +3547,9 @@ import {
       DOM.clockText.textContent = clock;
       DOM.cityText.textContent = `Cité ${this.getCityScore()} · Rang ${cityRank.level}`;
       DOM.objectiveText.textContent = objective;
+      const step = getCurrentStep(this.state.companion.guide);
+      DOM.guideText.classList.toggle('hidden', !step);
+      if (step) DOM.guideText.textContent = `Premiers pas ${step.number}/${step.total} · ${step.text}${step.key && !this.prefer30Fps ? ` (${step.key})` : ''}`;
     }
 
     getObjective() {
@@ -3180,12 +3606,14 @@ import {
       let evolutionHint = forecastForm
         ? `${evolution.pathName} vers ${forecastForm.name} · niveau ${evolution.requiredLevel} requis · stabilité des soins ${Math.round(evolution.care.stability)} %.`
         : 'Aucune évolution disponible pour cette forme.';
-      if (stage >= 3) evolutionHint = 'Forme finale atteinte. Une renaissance volontaire après 10 jours transmettra une part des statistiques.';
+      if (this.getSecretForm()) evolutionHint = `Une présence hors des quatre voies l’attend · niveau ${evolution.requiredLevel} requis.`;
+      if (stage >= 3) evolutionHint = 'Forme finale atteinte. Une renaissance volontaire après 10 jours transmet 28 % des aptitudes gagnées, jusqu’à 40 % avec l’âge.';
       DOM.menuContent.innerHTML = `
         <div class="menu-grid">
           <article class="data-card">
             <h3>${escapeHtml(p.name)} · ${escapeHtml(form?.name || p.formId)}</h3>
             <p>Stade ${stage} · Âge ${p.ageDays} jour(s) · Renaissance ${p.rebirths}</p>
+            <p><strong>${getLifeAge(p.ageDays).name}</strong> · ${getLifeAge(p.ageDays).text}</p>
             <div class="stat-row"><span>Niveau</span><b>${p.level}</b></div>
             <div class="stat-row"><span>Expérience</span><b>${p.xp} / ${nextXp}</b></div>
             <div class="stat-row"><span>PV / PE</span><b>${Math.ceil(p.hp)}/${p.maxHp} · ${Math.ceil(p.mp)}/${p.maxMp}</b></div>
@@ -3214,7 +3642,9 @@ import {
             <p>Le jeu n’utilise pas une simple expérience : les entraînements, le lien, la discipline, la faim et la fatigue influencent aussi la forme obtenue.</p>
           </article>
         </div>
+        ${this.renderPartnerLife()}
         ${this.renderPartnerCare()}
+        ${this.renderRepertoire()}
         ${this.renderEvolutionGuide()}
       `;
     }
@@ -3242,11 +3672,49 @@ import {
         <p>Une demande urgente laisse 90 minutes de jeu pour réagir. Une seule erreur par besoin et par épisode. Voyages, combats et entraînements avancent le temps ; consulter les menus, mettre en pause, dormir et fermer le jeu n’écoulent pas ce délai.</p>
         <div class="menu-grid">${meters}</div>
         <div class="care-actions">
-          <button data-menu-action="use-item" data-item="ration" ${(this.state.inventory.ration || 0) <= 0 || p.hunger <= 0 ? 'disabled' : ''}>Nourrir · ${this.state.inventory.ration || 0} ration(s)<small>−35 faim · +4 moral</small></button>
+          <button data-menu-action="use-item" data-item="ration" ${(this.state.inventory.ration || 0) <= 0 || p.hunger < 8 ? 'disabled' : ''}>Nourrir · ${this.state.inventory.ration || 0} ration(s)<small>−35 faim · +4 moral</small></button>
           <button data-menu-action="use-item" data-item="stimulant" ${(this.state.inventory.stimulant || 0) <= 0 || p.fatigue <= 0 ? 'disabled' : ''}>Stimulant · ${this.state.inventory.stimulant || 0}<small>−35 fatigue · −2 moral</small></button>
           ${this.state.map === 'city' ? '<button data-menu-action="care-core">Repos au Cœur<small>Sommeil et provisions de la cité</small></button>' : '<p>Repose-toi dans un sanctuaire disponible ou retourne au Cœur de Nox Arca.</p>'}
         </div>
         <p>Erreurs de soin de cette vie : <strong>${p.careMistakes}</strong>. Elles influencent les affinités d’évolution sans bloquer définitivement une forme.</p>
+      </section>`;
+    }
+
+    focusMenuAction(action) {
+      requestAnimationFrame(() => DOM.menuContent.querySelector(`[data-menu-action="${action}"]:not(:disabled)`)?.focus());
+    }
+
+    renderPartnerLife() {
+      const p = this.state.partner; const { life } = this.state.companion; const mood = getMood(p, life, this.state.timeMinutes);
+      const favourite = favouriteFood(FORMS[p.formId]?.style); const proper = this.state.map === 'city' || Boolean(MAPS[this.state.map]?.sanctuary); const build = getBuild(p.weight, FORMS[p.formId]?.stage);
+      const foods = Object.keys(FOODS).filter((id) => id !== 'ration' && this.state.inventory[id] > 0)
+        .map((id) => `<button data-menu-action="use-item" data-item="${id}" ${p.hunger < 8 ? 'disabled' : ''}>${ITEMS[id].name} · ${this.state.inventory[id]}<small>−${FOODS[id].hunger} faim${id === favourite ? ' · PLAT PRÉFÉRÉ' : ''}</small></button>`).join('');
+      return `<section class="partner-guide" aria-labelledby="partner-life-heading">
+        <h3 id="partner-life-heading">VIVRE ENSEMBLE</h3>
+        <p><strong>${mood ? escapeHtml(mood.text) : 'Il marche à tes côtés, attentif et calme.'}</strong> Plat préféré de cette forme : ${favourite ? ITEMS[favourite].name : 'aucun'}.</p>
+        <div class="stat-row"><span>Trop-plein d’écho</span><b>${Math.round(life.charge)} / 100</b></div>
+        <div class="stat-row"><span>Poids</span><b>${p.weight.toFixed(1)} · ${build.name}</b></div>
+        <p>Repère de cette forme : ${getIdealWeight(FORMS[p.formId]?.stage)}. ${build.text} Les repas l’alourdissent, surtout rations et racines ; combats et entraînement l’affinent.</p>
+        <div class="care-actions">
+          <button data-menu-action="praise">Féliciter<small>Juste après une victoire, un plat aimé, un effort</small></button>
+          <button data-menu-action="scold">Recadrer<small>Juste après un refus ou un accident</small></button>
+          <button data-menu-action="relieve" ${life.charge < 35 ? 'disabled' : ''}>Vider le trop-plein<small>${life.charge < 35 ? `Pas encore nécessaire · alerte à ${CHARGE.warning}` : proper ? 'Lieu accordé · +1 discipline' : 'Lieu non accordé · −2 discipline'}</small></button>
+          ${foods}
+        </div>
+      </section>`;
+    }
+
+    renderRepertoire() {
+      const { known, seen, equipped } = this.state.companion.techniques;
+      return `<section class="partner-guide" aria-labelledby="repertoire-heading">
+        <h3 id="repertoire-heading">RÉPERTOIRE · ${known.length}/${TECHNIQUE_IDS.length}</h3>
+        <p>Observe une famille d’Échos ${OBSERVATIONS_TO_LEARN} fois (technique subie ou victoire, deux fois pour un grand adversaire) et ton partenaire apprend son geste. ${EQUIPPED_SLOTS} techniques s’ajoutent à celle de la forme. La renaissance les conserve.</p>
+        <div class="technique-grid">${TECHNIQUE_IDS.map((id) => {
+          const entry = TECHNIQUES[id];
+          if (!known.includes(id)) return `<div class="technique-card locked"><strong>${seen[id] ? 'GESTE ENTREVU' : 'GESTE INCONNU'}</strong><small>Observations ${seen[id] || 0}/${OBSERVATIONS_TO_LEARN}</small></div>`;
+          const worn = equipped.includes(id);
+          return `<button class="technique-card ${worn ? 'worn' : ''}" data-menu-action="technique:${id}" aria-pressed="${worn}"><strong>${entry.technique}</strong><small>${entry.text} ${entry.cost} PE.</small><em>${worn ? 'ÉQUIPÉE' : 'ÉQUIPER'}</em></button>`;
+        }).join('')}</div>
       </section>`;
     }
 
@@ -3298,7 +3766,8 @@ import {
             <div class="resident-icon">${BUILDINGS[resident.building]?.icon || '◈'}</div>
             <div class="resident-copy">
               <strong>${recruited ? resident.name : '???'} · ${recruited ? resident.title : 'Habitant à retrouver'}</strong>
-              <small>${recruited ? `Service : ${BUILDINGS[resident.building]?.label}. ${resident.score} points d’écho.` : resident.hint}</small>
+              <small>${recruited ? `${RESIDENT_RECORDS[resident.id].service} ${resident.score} points d’écho.` : resident.hint}</small>
+              <small>${recruited ? `En ville : ${RESIDENT_RECORDS[resident.id].change}` : `Condition : ${RESIDENT_RECORDS[resident.id].condition}`}</small>
             </div>
             <span class="badge ${recruited ? 'ok' : 'locked'}">${recruited ? 'RECRUTÉ' : (WORLD_LAYOUTS[resident.region]?.name || resident.region || resident.map).toUpperCase()}</span>
           </div>
@@ -3332,11 +3801,14 @@ import {
       const currentRegion = this.getCurrentRegionId();
       DOM.menuContent.innerHTML = `
         <article class="data-card" style="margin-bottom:12px"><h3>OBJECTIF ACTUEL</h3><p style="color:var(--text)">${escapeHtml(this.getObjective())}</p></article>
+        ${this.renderForecast(mapInfo)}
         <section class="expedition-journal" aria-label="Carnet de route des expéditions">
           <h3>CARNET DE ROUTE</h3>
+          <p><strong>Échos enfouis : ${countSecrets(this.state.flags)}/${SECRET_COUNT}</strong> · un par secteur, toujours en retrait de la route. Les structures abritent des rafales des Friches, les corolles de la Ruche projettent au-delà des racines, trois veilleuses révèlent ceux de la Cathédrale, et la vapeur de la Fonderie prévient avant de jaillir.</p>
           <p>Chaque région se traverse en cinq secteurs. Les lieux se révèlent à votre passage ; les victoires distinctes ouvrent les sceaux. Un raccourci ouvert reste disponible pour le retour.</p>
           ${mapInfo.filter((map) => map.id !== 'void' && map.unlocked).map((map) => this.renderExpeditionAtlas(map.id, currentRegion === map.id)).join('')}
         </section>
+        ${this.renderQuestJournal()}
         ${this.renderChronicleJournal()}
         ${cycle.cycleCount ? `<article class="data-card" style="margin-bottom:12px"><h3>CYCLE ${cycle.cycleCount} · ${cycle.lawName}</h3><p>Opposition +${cycle.enemyLevelBonus} niveaux au maximum · récompenses et pression plafonnées. Anomalies : ${anomalyNames.length ? anomalyNames.join(' · ') : 'aucune'}.</p></article>` : ''}
         <article class="data-card" style="margin-bottom:12px">
@@ -3356,6 +3828,16 @@ import {
           ${LORE.map((entry, index) => `<article class="data-card"><h3>${this.getShardCount() > index || index === 0 ? entry.title : 'ARCHIVE CORROMPUE'}</h3><p>${this.getShardCount() > index || index === 0 ? entry.text : 'Réunir davantage d’Éclats mnésiques pour restaurer ce fragment.'}</p></article>`).join('')}
         </div>
       `;
+    }
+
+    renderForecast(mapInfo) {
+      const places = [{ id: 'city', name: 'Nox Arca' }, ...mapInfo.filter((map) => map.unlocked)];
+      const rows = places.map((place) => {
+        const [now, ...later] = getForecast(place.id, this.state.timeMinutes, 4);
+        const steps = later.map(({ startMinutes, kind }) => `${formatTime(startMinutes).label.split(' · ')[1]} ${kind.icon} ${kind.name}`);
+        return `<div class="stat-row forecast-row"><span>${place.name}<small>${steps.join(' · ')}</small></span><b>${now.kind.icon} ${now.kind.name}</b></div>`;
+      }).join('');
+      return `<article class="data-card" style="margin-bottom:12px"><h3>OBSERVATOIRE DU CIEL</h3><p>${this.getWeather().note} Le temps n’avance qu’avec la partie ; le Cœur permet de veiller trois heures.</p>${rows}</article>`;
     }
 
     renderChronicleJournal() {
@@ -3412,31 +3894,81 @@ import {
       </details>`;
     }
 
+    /** Une fiche par espèce : les patrouilles de même nom partagent leur carte. */
+    getSpecies() {
+      const species = new Map();
+      const add = (enemy, place) => {
+        const entry = species.get(enemy.name) || { ...enemy, place, wins: 0 };
+        entry.wins += Number(this.state.wins[enemy.id] || 0); entry.level = Math.min(entry.level, enemy.level);
+        species.set(enemy.name, entry);
+      };
+      for (const map of Object.values(MAPS)) for (const enemy of [...(map.patrols || []), ...(map.guardian ? [map.guardian] : [])]) add(enemy, map.name);
+      for (const enemy of WANDERERS) add(enemy, MAPS[enemy.sectorId].name);
+      return [...species.values()];
+    }
+
+    /** Tout ce que le jeu permet d'accomplir, compté depuis la partie réelle. */
+    getCompletion() {
+      const { state } = this; const { techniques, forage } = state.companion; const species = this.getSpecies();
+      const rows = [
+        ['Habitants', state.recruited.length, Object.keys(RESIDENTS).length],
+        ['Éclats', this.getShardCount(), REGION_IDS.length],
+        ['Secteurs', state.discoveredSectors.filter((id) => MAPS[id]?.region).length, Object.values(MAPS).filter(({ region }) => region).length],
+        ['Échos enfouis', countSecrets(state.flags), SECRET_COUNT],
+        ['Chroniques', CHRONICLE_IDS.filter((id) => state.chronicleProgress[id] === MAX_CHRONICLE_PROGRESS).length, CHRONICLE_IDS.length],
+        ['Projets', state.cityProjects.length, Object.keys(CITY_PROJECTS).length],
+        ['Promesses', state.companion.quests.done.length, QUEST_IDS.length],
+        ['Quartiers', Object.keys(state.companion.district.choices).length, QUEST_IDS.length],
+        ['Événements de cité', state.companion.district.events.seen.length, EVENT_IDS.length],
+        ['Amitiés', getFriendships(state).length, FRIENDSHIP_IDS.length],
+        ['Coupes', Object.keys(ARENA_CUPS).filter((id) => state.arenaCups.completed[id]).length, Object.keys(ARENA_CUPS).length],
+        ['Formes', state.partner.evolutions.filter((id) => !hasOwn(SECRET_FORMS, id)).length, Object.keys(FORMS).length - SECRET_FORM_IDS.length],
+        ['Formes secrètes', state.partner.evolutions.filter((id) => hasOwn(SECRET_FORMS, id)).length, SECRET_FORM_IDS.length],
+        ['Espèces', species.filter(({ wins }) => wins > 0).length, species.length],
+        ['Techniques', techniques.known.length, TECHNIQUE_IDS.length],
+        ['Pêche', Object.keys(forage.fish).length, FISH.length],
+        ['Succès', state.achievements.length, ACHIEVEMENTS.length],
+      ];
+      return { rows, percent: Math.floor(100 * rows.reduce((sum, [, have, total]) => sum + have / total, 0) / rows.length) };
+    }
+
+    paintPortraits() {
+      DOM.menuContent.querySelectorAll('canvas[data-style]').forEach((canvas) => {
+        const target = canvas.getContext('2d'); const { style, color, stage } = canvas.dataset;
+        target.scale(canvas.width / 96, canvas.height / 80);
+        drawCreature(target, 48, 42, .78, style, color, 1, Number(stage), 1.2);
+        if (!canvas.closest('.locked')) return;
+        target.globalCompositeOperation = 'source-in'; target.fillStyle = '#26304a'; target.fillRect(0, 0, 96, 80);
+      });
+    }
+
     renderCodexMenu() {
-      const enemyMap = new Map();
-      for (const map of Object.values(MAPS)) {
-        for (const enemy of map.patrols || []) if (!enemyMap.has(enemy.id)) enemyMap.set(enemy.id, { ...enemy, mapName: map.name });
-      }
-      const enemyRows = [...enemyMap.values()].map((enemy) => {
-        const wins = Number(this.state.wins[enemy.id] || 0);
-        const known = wins > 0;
-        return `<div class="resident-item codex-entry ${known ? '' : 'locked'}"><div class="resident-icon">${known ? '◈' : '?'}</div><div class="resident-copy"><strong>${known ? enemy.name : 'ÉCHO NON IDENTIFIÉ'}</strong><small>${known ? `${enemy.mapName} · Niveau initial ${enemy.level} · Victoires ${wins}` : 'Vaincre cette créature pour restaurer sa fiche.'}</small></div><span class="badge ${known ? 'ok' : 'locked'}">${known ? 'ANALYSÉ' : 'INCONNU'}</span></div>`;
+      const species = this.getSpecies(); const { rows, percent } = this.getCompletion(); const { fish } = this.state.companion.forage;
+      const cards = species.map((enemy) => {
+        const known = enemy.wins > 0; const rank = enemy.wins >= 10 ? 'or' : enemy.wins >= 4 ? 'argent' : 'bronze';
+        const where = enemy.wanderer ? `Errant · ${formatHours(enemy)} · ${enemy.place}` : enemy.defeatFlag ? `Gardien · ${enemy.place}` : enemy.place;
+        return `<article class="echo-card ${known ? `rank-${rank}` : 'locked'}"><canvas width="192" height="160" data-style="${enemy.style}" data-color="${enemy.color}" data-stage="${enemy.defeatFlag ? 3 : enemy.level > 5 ? 2 : 1}" aria-hidden="true"></canvas><strong>${known ? enemy.name : 'ÉCHO NON IDENTIFIÉ'}</strong><small>${known || enemy.wanderer ? where : 'À rencontrer et à vaincre.'}${known ? ` · Niv. ${enemy.level}` : ''}</small><em>${known ? `${enemy.wins} victoire(s) · ${rank}` : enemy.wanderer ? 'PRÉSENCE RARE' : '—'}</em>${known ? `<button data-menu-action="listen:${species.indexOf(enemy)}" aria-label="Écouter ${enemy.name}">♪ VOIX</button>` : ''}</article>`;
       }).join('');
+      const fishRows = FISH.map((entry) => `<article class="data-card codex-entry ${fish[entry.id] ? '' : 'locked'}"><h3>${fish[entry.id] ? entry.name : 'EAU TROUBLE'}</h3><p>${fish[entry.id] ? `${entry.text} Prises : ${fish[entry.id]}.` : `${entry.region === 'city' ? 'Nox Arca' : WORLD_LAYOUTS[entry.region].name}${entry.night ? ' · la nuit' : ''} · ${['geste simple', 'deux ferrages justes', 'trois ferrages justes'][entry.rarity]}`}</p></article>`).join('');
       const formRows = Object.entries(FORMS).map(([id, form]) => {
         const known = this.state.partner.evolutions.includes(id);
-        return `<article class="data-card codex-entry ${known ? '' : 'locked'}"><h3>${known ? form.name : 'FORME NON DÉCOUVERTE'}</h3><p>${known ? `Stade ${form.stage} · Technique : ${form.technique}` : 'Cette trajectoire doit être atteinte par l’évolution ou conservée après une renaissance.'}</p></article>`;
+        return `<article class="data-card codex-entry ${known ? '' : 'locked'}"><h3>${known ? form.name : 'FORME NON DÉCOUVERTE'}</h3><p>${known ? `Stade ${form.stage} · Technique : ${form.technique}` : form.hint ? `Forme secrète · au passage du stade 2 au stade 3. ${form.hint}` : 'Cette trajectoire doit être atteinte par l’évolution ou conservée après une renaissance.'}</p></article>`;
       }).join('');
       const achievementRows = ACHIEVEMENTS.map((achievement) => {
         const unlocked = this.state.achievements.includes(achievement.id);
         return `<article class="data-card codex-entry ${unlocked ? '' : 'locked'}"><h3>${unlocked ? '✓' : '○'} ${achievement.name}</h3><p>${achievement.text}${unlocked ? ' · Récompense obtenue.' : ''}</p></article>`;
       }).join('');
-      const knownEnemies = [...enemyMap.values()].filter((enemy) => Number(this.state.wins[enemy.id] || 0) > 0).length;
       DOM.menuContent.innerHTML = `
-        <div class="codex-progress"><span class="badge ok">FORMES ${this.state.partner.evolutions.length}/${Object.keys(FORMS).length}</span><span class="badge ok">ENNEMIS ${knownEnemies}/${enemyMap.size}</span><span class="badge ok">SUCCÈS ${this.state.achievements.length}/${ACHIEVEMENTS.length}</span></div>
-        <h3 style="color:var(--cyan)">BESTIAIRE DES ÉCHOS</h3>${enemyRows}
+        <section class="completion" aria-labelledby="completion-heading">
+          <h3 id="completion-heading">MÉMOIRE RESTAURÉE · ${percent} %</h3>
+          <div class="completion-grid">${rows.map(([label, have, total]) => `<div><span>${label}</span><b>${have}/${total}</b><meter min="0" max="${total}" value="${have}" aria-label="${label}"></meter></div>`).join('')}</div>
+        </section>
+        <h3 style="color:var(--cyan)">BESTIAIRE DES ÉCHOS</h3><div class="echo-cards">${cards}</div>
+        <h3 style="color:var(--cyan);margin-top:18px">CARNET DE PÊCHE</h3><div class="menu-grid">${fishRows}</div>
         <h3 style="color:var(--cyan);margin-top:18px">TRAJECTOIRES D’ÉVOLUTION</h3><div class="menu-grid">${formRows}</div>
         <h3 style="color:var(--cyan);margin-top:18px">SUCCÈS</h3><div class="menu-grid">${achievementRows}</div>
       `;
+      this.paintPortraits();
     }
 
     renderSystemMenu() {
@@ -3456,6 +3988,8 @@ import {
           <button data-menu-action="toggle-reduced-motion">${this.state.settings.reducedMotion ? 'RÉACTIVER LES ANIMATIONS' : 'RÉDUIRE LES ANIMATIONS'}</button>
           <button data-menu-action="toggle-contrast">${this.state.settings.highContrast ? 'CONTRASTE NORMAL' : 'CONTRASTE RENFORCÉ'}</button>
           <button data-menu-action="toggle-large-text">${this.state.settings.largeText ? 'TAILLE DE TEXTE NORMALE' : 'AGRANDIR LE TEXTE'}</button>
+          ${PRESENTATION_OPTIONS.map((key) => `<button data-menu-action="presentation:${key}">${describePresentation(this.audio.presentation, key)}</button>`).join('')}
+          ${this.state.companion.guide.off || getCurrentStep(this.state.companion.guide) ? `<button data-menu-action="toggle-guide">${this.state.companion.guide.off ? 'REPRENDRE LES PREMIERS PAS' : 'MASQUER LES PREMIERS PAS'}</button>` : ''}
           <button data-menu-action="fullscreen">PLEIN ÉCRAN</button>
           ${this.state.finalBossDefeated ? '<button data-menu-action="new-cycle">CHOISIR UN NOUVEAU CYCLE +</button>' : ''}
           <button data-menu-action="return-title">RETOUR À L’ÉCRAN TITRE</button>
@@ -3498,6 +4032,19 @@ import {
             || DOM.menuContent.querySelector('button:not(:disabled)')
             || DOM.menuTabs.querySelector('.active'))?.focus();
         });
+      } else if (action.startsWith('listen:')) {
+        const enemy = this.getSpecies()[Number(action.slice(7))];
+        if (enemy) this.enemyCry(enemy, 'call');
+        this.noteStep('codex'); this.saveGame(false);
+      } else if (action === 'toggle-guide') {
+        const { guide } = this.state.companion; guide.off = !guide.off;
+        this.updateHud(); this.renderMenu(); this.saveGame(false); this.focusMenuAction(action);
+      } else if (action === 'praise' || action === 'scold') {
+        this.speakToPartner(action); this.renderMenu(); this.focusMenuAction(action);
+      } else if (action === 'relieve') {
+        this.relievePartner(); this.renderMenu(); this.focusMenuAction('praise');
+      } else if (action.startsWith('technique:')) {
+        toggleTechnique(this.state.companion.techniques, action.slice(10)); this.renderMenu(); this.saveGame(false); this.focusMenuAction(action);
       } else if (action === 'care-core') {
         if (this.mode !== 'world' || this.state.map !== 'city') return;
         this.openService('core');
@@ -3526,6 +4073,10 @@ import {
       } else if (action === 'toggle-audio') {
         this.audio.toggle();
         this.renderMenu();
+      } else if (action.startsWith('presentation:')) {
+        this.cyclePresentationSetting(action.slice(13));
+        this.renderMenu();
+        requestAnimationFrame(() => DOM.menuContent.querySelector(`[data-menu-action="${action}"]`)?.focus());
       } else if (action === 'toggle-reduced-motion') {
         this.state.settings.reducedMotion = !this.state.settings.reducedMotion;
         this.applyAccessibilitySettings(); this.renderMenu(); this.saveGame(false);
@@ -3559,12 +4110,18 @@ import {
         this.toast('Objet indisponible.');
         return false;
       }
-      const p = this.state.partner;
-      if (id === 'ration') {
-        p.hunger = clamp(p.hunger - 35, 0, 100);
-        p.morale = clamp(p.morale + 4, 0, 100);
+      const p = this.state.partner; const { life } = this.state.companion;
+      let note = `${item.name} utilisé.`;
+      if (hasOwn(FOODS, id)) {
+        const meal = eat(p, life, id, FORMS[p.formId]?.style);
+        if (!meal) { this.toast(`${p.name} n’a pas faim et détourne la tête.`); return false; }
+        shiftWeight(p, MEAL_WEIGHT[id]); if (!inBattle) this.startAct('eat', { food: id }); this.partnerCry(meal.favourite ? 'joy' : 'call'); this.noteStep('feed');
+        note = meal.favourite ? `${p.name} se régale : son plat préféré !` : `${p.name} a mangé.`;
+      } else if (id === 'bivouac') {
+        if (!this.pitchTent()) return false;
+        note = 'Le duo a dormi sous la tente d’écho.';
       } else if (id === 'medgel') {
-        if (p.hp >= p.maxHp) { this.toast('Les PV sont déjà au maximum.'); return false; }
+        if (life.dissonant) { life.dissonant = false; note = 'Le gel apaise la dissonance.'; } else if (p.hp >= p.maxHp) { this.toast('Les PV sont déjà au maximum.'); return false; }
         p.hp = clamp(p.hp + 55, 0, p.maxHp);
         this.audio.play('heal');
       } else if (id === 'ether') {
@@ -3581,10 +4138,47 @@ import {
       }
       this.state.inventory[id] -= 1;
       this.reconcilePartnerCare();
-      if (!inBattle) this.toast(`${item.name} utilisé.`);
+      if (!inBattle) this.toast(note);
       this.updateHud();
       this.saveGame(false);
       return true;
+    }
+
+    pitchTent() {
+      const p = this.state.partner;
+      if (this.mode !== 'world' || this.state.map === 'city') { this.toast('La tente se dresse hors de la cité ; à Nox Arca, le Cœur offre mieux.'); return false; }
+      if (this.state.lastSleepDay === formatTime(this.state.timeMinutes).day) { this.toast('Le duo a déjà dormi aujourd’hui.'); return false; }
+      this.advanceTime(360, false, { resting: true });
+      this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
+      this.state.companion.life.charge = 0;
+      p.hp = clamp(p.hp + p.maxHp * .6, 1, p.maxHp); p.mp = clamp(p.mp + p.maxMp * .6, 0, p.maxMp);
+      p.fatigue = clamp(p.fatigue - 45, 0, 100); p.hunger = clamp(p.hunger + 10, 0, 100); p.bond = clamp(p.bond + 1, 0, 100);
+      this.fade = 1; this.audio.play('heal'); this.startAct('sleep', { tent: true });
+      return true;
+    }
+
+    speakToPartner(tone) {
+      const p = this.state.partner;
+      const { kind } = talk(p, this.state.companion.life, tone, this.state.timeMinutes);
+      const praise = tone === 'praise';
+      if (kind !== 'quiet') this.partnerCry(praise ? 'joy' : 'sad');
+      if (praise) this.noteStep('praise');
+      if (kind !== 'quiet') this.startAct(kind === 'right' && praise ? 'play' : praise && kind === 'idle' ? 'play' : 'sulk');
+      this.toast({
+        quiet: `${p.name} a déjà entendu tes mots. Laisse passer un peu de temps.`,
+        right: praise ? `${p.name} rayonne. +3 lien, +5 moral.` : `${p.name} comprend. +5 discipline, −2 moral.`,
+        wrong: praise ? `${p.name} croit avoir bien agi. −3 discipline.` : `${p.name} ne comprend pas ce reproche. −2 lien, −6 moral.`,
+        idle: praise ? `${p.name} apprécie l’attention.` : `${p.name} baisse la tête sans comprendre. −2 lien, −6 moral.`,
+      }[kind], 2800);
+      this.updateHud(); this.saveGame(false);
+    }
+
+    relievePartner() {
+      const proper = this.state.map === 'city' || Boolean(MAPS[this.state.map]?.sanctuary);
+      if (!relieve(this.state.partner, this.state.companion.life, proper)) return;
+      this.audio.play('heal');
+      this.toast(proper ? 'Le trop-plein se dissout dans la résonance du lieu. +1 discipline.' : 'Soulagé, mais loin d’un lieu accordé. −2 discipline.', 2800);
+      this.updateHud(); this.saveGame(false);
     }
 
     openService(type, owner = '') {
@@ -3652,6 +4246,7 @@ import {
         const currentDay = formatTime(this.state.timeMinutes).day;
         const alreadySlept = Number(this.state.lastSleepDay || 0) === currentDay;
         html += this.serviceButton('sleep', 'Dormir jusqu’au matin', 'Restaure PV et PE, réduit presque toute la fatigue et fait avancer le temps. Une récupération complète est possible une fois par jour.', alreadySlept ? 'DÉJÀ REPOSÉ AUJOURD’HUI' : 'GRATUIT', alreadySlept);
+        html += this.serviceButton('wait', 'Veiller trois heures', 'Laisse passer un changement de ciel auprès du Cœur. Faim et fatigue progressent normalement.', `${this.getWeather().next.icon} ENSUITE : ${this.getWeather().next.name.toUpperCase()}`);
         html += this.serviceButton('feed', 'Donner une ration', `Faim actuelle : ${Math.round(p.hunger)} / 100.`, `RATIONS : ${this.state.inventory.ration || 0}`, (this.state.inventory.ration || 0) <= 0);
         html += this.serviceButton('core-heal', 'Synchronisation du Cœur', 'Restaure 35 % des PV et PE sans faire passer la journée.', '25 CRÉDITS', this.state.credits < 25 || (p.hp >= p.maxHp && p.mp >= p.maxMp));
         for (const id of CORE_SUPPLIES) {
@@ -3705,10 +4300,11 @@ import {
       } else if (type === 'training') {
         const cost = 28 + this.state.trainingLevel * 4;
         const disabled = p.fatigue >= 88 || this.state.credits < cost;
-        html += this.serviceButton('train:power', 'Frappe du Glas', '+2 Puissance. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
-        html += this.serviceButton('train:guard', 'Mur de Résonance', '+2 Défense et +5 PV max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
-        html += this.serviceButton('train:spirit', 'Méditation Funèbre', '+2 Esprit et +4 PE max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
-        html += this.serviceButton('train:speed', 'Course entre les Cloches', '+2 Vitesse. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += '<p class="service-note">Chaque séance se joue au rythme des cloches : trois frappes justes ajoutent un point. Sans rythme, le gain habituel reste garanti.</p>';
+        html += this.serviceButton('drill:power', 'Frappe du Glas', '+2 Puissance. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += this.serviceButton('drill:guard', 'Mur de Résonance', '+2 Défense et +5 PV max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += this.serviceButton('drill:spirit', 'Méditation Funèbre', '+2 Esprit et +4 PE max. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
+        html += this.serviceButton('drill:speed', 'Course entre les Cloches', '+2 Vitesse. Deux heures et +18 fatigue.', `${cost} CRÉDITS`, disabled);
       } else if (type === 'scout') {
         const missing = Object.values(RESIDENTS).filter((resident) => !this.state.recruited.includes(resident.id));
         if (!missing.length) html += this.serviceButton('noop', 'Tous retrouvés', 'Chaque habitant connu a rejoint Nox Arca.', 'VILLE COMPLÈTE', true);
@@ -3718,10 +4314,10 @@ import {
         html += this.serviceButton('care-discipline', 'Exercice de communication', '+12 discipline sans réduire le lien.', '45 CRÉDITS', this.state.credits < 45);
         html += this.serviceButton('care-balance', 'Veillée silencieuse', 'Réduit faim et fatigue de 20, +5 lien.', '1 ENCENS', (this.state.inventory.incense || 0) < 1);
       } else if (type === 'shop') {
-        const shopItems = ['ration', 'medgel', 'ether', 'stimulant', 'incense'];
+        const shopItems = ['ration', 'medgel', 'ether', 'stimulant', 'incense', 'bivouac'];
         for (const id of shopItems) {
-          const item = ITEMS[id];
-          html += this.serviceButton(`buy:${id}`, item.name, item.description, `${item.price} CRÉDITS`, this.state.credits < item.price);
+          const item = ITEMS[id]; const price = getPrice(item.price, getCityEvent(this.state));
+          html += this.serviceButton(`buy:${id}`, item.name, item.description, `${price} CRÉDITS${price < item.price ? ' · MARCHÉ' : ''}`, this.state.credits < price);
         }
         html += this.serviceButton('sell-spore', 'Vendre une spore', 'Coiljack la revend à la Bio-Ruche.', '+12 CRÉDITS', (this.state.inventory.spore || 0) <= 0);
         html += this.serviceButton('sell-scrap', 'Vendre un alliage', 'Utile à la forge, mais toujours monnayable.', '+16 CRÉDITS', (this.state.inventory.scrap || 0) <= 0);
@@ -3734,20 +4330,101 @@ import {
           const remaining = Math.ceil(this.state.expeditionReadyAt - this.state.timeMinutes);
           html += this.serviceButton('noop', 'Expédition en cours', `Retour estimé dans ${Math.floor(remaining / 60)} h ${remaining % 60} min de temps de jeu.`, 'EN MISSION', true);
         }
+        const { rift } = this.state.companion;
+        html += '<hr class="service-divider">';
+        if (rift.active) {
+          const next = describeRift(rift.active.depth, p.level);
+          html += this.serviceButton('rift:enter', `Faille profonde · palier ${rift.active.depth}`, `${next.boss ? 'Veilleur de palier. ' : ''}${next.law.name} : ${next.law.text}. Aucun soin entre deux paliers enchaînés.`, `MISE EN JEU : ${rift.active.bank} CRÉDITS`);
+          html += this.serviceButton('rift:leave', 'Remonter avec la mise', 'Met fin à la descente et encaisse les crédits.', `+${rift.active.bank} CRÉDITS`);
+        } else html += this.serviceButton('rift:start', 'Descendre dans la Faille profonde', `Défi facultatif : des paliers sans fin, une règle différente à chacun. Continuer augmente la mise, tomber la vide. Record : palier ${rift.best}.`, 'TROPHÉE TOUS LES 5 PALIERS');
       } else if (type === 'security') {
         html += this.serviceButton('security-report', 'Rapport de défense', `Cité ${this.getCityScore()} · ${this.getShardCount()}/4 Éclats · ${this.state.recruited.length}/12 habitants.`, this.canEnterVoid() ? 'SCEAU OUVERT' : 'SCEAU STABLE');
         html += this.serviceButton('security-drill', 'Simulation d’invasion', 'Combat d’élite contre une sentinelle. Récompense élevée, aucune perte de crédits.', 'ENTRAÎNEMENT');
         html += this.serviceButton('travel:void', 'Ouvrir la Porte du Néant', 'Accès direct au territoire de l’Architecte Pâle.', this.canEnterVoid() ? 'DISPONIBLE' : '100 CITÉ + 4 ÉCLATS', !this.canEnterVoid());
       }
+      html += this.renderQuestService(type);
       const chronicle = getChronicleByService(type);
       if (chronicle) html += this.renderChronicleService(chronicle);
       html += '</div>';
       DOM.serviceContent.innerHTML = html;
     }
 
+    renderQuestService(type) {
+      const id = QUEST_IDS.find((entry) => RESIDENTS[entry].service === type);
+      if (!id) return '';
+      const { title, goal, thanks, reward } = RESIDENT_QUESTS[id]; const { status, have, total } = getQuestStatus(id, this.state);
+      if (status === 'absent') return '';
+      const divider = '<div class="service-divider" aria-hidden="true"></div>'; const prize = this.formatCupReward({ credits: reward.credits, inventory: reward.items });
+      if (status === 'available') return divider + this.serviceButton(`quest:accept:${id}`, `Demande · ${title}`, `${RESIDENTS[id].name} voudrait te parler.`, 'ÉCOUTER');
+      if (status === 'done') return divider + this.serviceButton('noop', `Promesse tenue · ${title}`, `« ${thanks} »`, 'UNE LANTERNE BRÛLE À SA PORTE', true) + this.renderWishService(id);
+      return divider + this.serviceButton(`quest:complete:${id}`, `Demande · ${title}`, `${goal.text}. Récompense : ${prize}.`, status === 'ready' ? 'TENIR LA PROMESSE' : `${have}/${total}`, status !== 'ready');
+    }
+
+    renderWishService(id) {
+      const wish = DISTRICT_WISHES[id]; const { status, have, total, side } = getWishStatus(id, this.state);
+      if (status === 'available') return this.serviceButton(`quest:wish:${id}`, `Quartier · ${wish.title}`, `${RESIDENTS[id].name} voudrait décider de la suite avec toi.`, 'ÉCOUTER');
+      if (side) return this.serviceButton('noop', `Quartier · ${wish[side].name}`, `« ${wish[side].thanks} »`, `CHOIX : ${DISTRICT_SIDES[side].name}`, true);
+      if (status === 'active') return this.serviceButton('noop', `Quartier · ${wish.title}`, `${wish.goal.text}. Tu choisiras ensuite : ${wish.refuge.name.toLowerCase()} ou ${wish.essor.name.toLowerCase()}.`, `${have}/${total}`, true);
+      return Object.entries(DISTRICT_SIDES).map(([key, { name, text, reward }]) => this.serviceButton(`quest:${key}:${id}`, `${name} · ${wish[key].name}`, `${text} Reçu : ${this.formatCupReward({ credits: reward.credits, inventory: reward.items })}. Choix définitif.`, 'CHOISIR')).join('');
+    }
+
+    handleWish(operation, id, back) {
+      const { name } = RESIDENTS[id]; const wish = DISTRICT_WISHES[id];
+      if (operation === 'wish') {
+        if (!acceptWish(id, this.state)) return;
+        this.saveGame(false); this.enemyCry(RESIDENTS[id], 'call');
+        this.showDialogue(name, [`« ${wish.ask} »`, `${wish.goal.text}. Ensuite, un choix définitif : ${wish.refuge.name.toLowerCase()} (refuge) ou ${wish.essor.name.toLowerCase()} (essor).`], back);
+      } else if (chooseDistrict(id, operation, this.state, SAVE_VALUE_LIMITS.counter)) {
+        const { refuge, essor } = getDistrictBalance(this.state);
+        this.checkAchievements(); this.saveGame(false); this.audio.play('recruit'); this.enemyCry(RESIDENTS[id], 'joy');
+        this.showDialogue(name, [`« ${wish[operation].thanks} »`, `${wish[operation].name} : le quartier change devant ${BUILDINGS[RESIDENTS[id].building].label}. Nox Arca compte ${refuge} refuge(s) et ${essor} essor(s).`], back);
+      }
+    }
+
+    handleQuest(operation, id) {
+      if (!Object.hasOwn(RESIDENT_QUESTS, id) || this.state.map !== 'city' || RESIDENTS[id].service !== this.serviceType) return;
+      const { name, service } = RESIDENTS[id]; const { ask, goal, thanks, reward, title } = RESIDENT_QUESTS[id];
+      const back = () => this.openService(service, name);
+      if (['wish', 'refuge', 'essor'].includes(operation)) { this.handleWish(operation, id, back); this.updateHud(); return; }
+      if (operation === 'accept' && acceptQuest(id, this.state)) {
+        this.noteStep('promise'); this.saveGame(false); this.enemyCry(RESIDENTS[id], 'call');
+        this.showDialogue(name, [`« ${ask} »`, `Demande acceptée : ${title}. ${goal.text}. Le Journal garde la liste de tes promesses.`], back);
+      } else if (operation === 'complete' && completeQuest(id, this.state, SAVE_VALUE_LIMITS.counter)) {
+        this.state.partner.bond = clamp(this.state.partner.bond + 2, 0, 100);
+        this.checkAchievements(); this.saveGame(false); this.audio.play('recruit'); this.enemyCry(RESIDENTS[id], 'joy');
+        this.showDialogue(name, [`« ${thanks} »`, `Promesse tenue. +${this.formatCupReward({ credits: reward.credits, inventory: reward.items })}, +2 lien. Une lanterne s’allume devant : ${BUILDINGS[RESIDENTS[id].building].label}.`], back);
+      }
+      this.updateHud();
+    }
+
+    renderQuestJournal() {
+      const entries = QUEST_IDS.map((id) => ({ id, ...getQuestStatus(id, this.state) })).filter(({ status }) => status !== 'absent');
+      const labels = { available: 'À ÉCOUTER EN CITÉ', active: 'EN COURS', ready: 'À RENDRE EN CITÉ', done: 'TENUE' };
+      const cards = entries.map(({ id, status, have, total }) => `<article class="data-card"><h3>${RESIDENT_QUESTS[id].title}</h3><p>${RESIDENTS[id].name}${status === 'available' ? '' : ` · ${RESIDENT_QUESTS[id].goal.text}`}</p><span class="badge ${status === 'done' ? 'ok' : ''}">${labels[status]}${status === 'active' ? ` ${have}/${total}` : ''}</span>${this.renderWishBadge(id)}</article>`).join('');
+      const { refuge, essor } = getDistrictBalance(this.state); const event = getCityEvent(this.state); const days = 3 - (formatTime(this.state.timeMinutes).day % 3);
+      const agenda = this.state.recruited.length < 3 ? 'Trois habitants suffiront pour que la ville ait son calendrier.' : event ? `Aujourd’hui : ${event.name}, ${event.from} h – ${event.to} h${event.done ? ' · vécu' : event.over ? ' · terminé' : ''}. ${event.text}` : `Prochain événement dans ${days} jour${days > 1 ? 's' : ''}.`;
+      return `<section class="expedition-journal" aria-label="Calendrier de la cité"><h3>CALENDRIER DE LA CITÉ</h3><p>${agenda}</p></section>${this.renderFriendships()}<section class="expedition-journal" aria-label="Demandes des habitants"><h3>PROMESSES AUX HABITANTS · ${this.state.companion.quests.done.length}/${QUEST_IDS.length}</h3>${refuge + essor ? `<p>Quartiers choisis : ${refuge} refuge(s), ${essor} essor(s) sur ${QUEST_IDS.length}. Refuge : +${(refuge * .25).toFixed(2).replace('.', ',')} lien et −${refuge} faim par nuit au Cœur. Essor : +${essor} % de crédits par victoire.</p>` : ''}${cards ? `<div class="menu-grid">${cards}</div>` : '<p>Chaque habitant recruté aura une demande à te confier.</p>'}</section>`;
+    }
+
+    renderFriendships() {
+      const { recruited, companion: { district: { bonds } } } = this.state;
+      const cards = FRIENDSHIP_IDS.filter((id) => id.split('_').every((resident) => recruited.includes(resident))).map((id) => {
+        const step = bonds[id]?.[0] || 0; const [a, b] = id.split('_');
+        return `<article class="data-card"><h3>${RESIDENTS[a].name} et ${RESIDENTS[b].name}</h3><p>${step === 3 ? FRIENDSHIPS[id].memory : step ? FRIENDSHIPS[id].title : 'À écouter en ville, à 10 h, 12 h ou 16 h.'}</p><span class="badge">${step === 3 ? 'AMIS' : `ÉPISODE ${step}/3`}</span></article>`;
+      }).join('');
+      return cards ? `<section class="expedition-journal" aria-label="Amitiés entre habitants"><h3>AMITIÉS · ${getFriendships(this.state).length}/${FRIENDSHIP_IDS.length}</h3><div class="menu-grid">${cards}</div></section>` : '';
+    }
+
+    renderWishBadge(id) {
+      const { status, have, total, side } = getWishStatus(id, this.state); const { title, goal } = DISTRICT_WISHES[id];
+      if (status === 'absent') return '';
+      if (side) return `<p>Quartier : ${DISTRICT_WISHES[id][side].name}</p><span class="badge ok">${DISTRICT_SIDES[side].name}</span>`;
+      return `<p>${title}${status === 'available' ? '' : ` · ${goal.text}`}</p><span class="badge">${{ available: 'À ÉCOUTER EN CITÉ', active: `EN COURS ${have}/${total}`, ready: 'À CHOISIR EN CITÉ' }[status]}</span>`;
+    }
+
     formatCupReward(reward) {
       return [
-        `${reward.credits} crédits`,
+        ...(reward.credits ? [`${reward.credits} crédits`] : []),
         ...Object.entries(reward.inventory).map(([id, count]) => `${count} × ${ITEMS[id]?.name || id}`),
       ].join(' · ');
     }
@@ -3826,6 +4503,7 @@ import {
         else if (action.startsWith('cup:start:')) this.enterArenaCup(action.slice('cup:start:'.length));
         return;
       }
+      if (action.startsWith('quest:')) { const [, operation, id] = action.split(':'); this.handleQuest(operation, id); return; }
       if (action.startsWith('chronicle:')) {
         const [, operation, chronicleId, choiceId] = action.split(':');
         if (operation === 'start') this.beginChronicle(chronicleId);
@@ -3838,14 +4516,17 @@ import {
       } else if (action === 'sleep') {
         const currentDay = formatTime(this.state.timeMinutes).day;
         if (Number(this.state.lastSleepDay || 0) === currentDay) { this.toast('Le Cœur a déjà accordé une récupération complète aujourd’hui.'); return; }
-        const time = formatTime(this.state.timeMinutes);
+        const time = formatTime(this.state.timeMinutes); const late = isLate(this.state.timeMinutes); const { refuge } = getDistrictBalance(this.state); const { life } = this.state.companion;
         let untilMorning = (24 - time.hours + 7) * 60 - time.minutes;
         if (time.hours < 7) untilMorning = (7 - time.hours) * 60 - time.minutes;
         untilMorning = Math.max(240, untilMorning);
         this.advanceTime(untilMorning, false, { resting: true });
         this.state.lastSleepDay = formatTime(this.state.timeMinutes).day;
-        p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; p.hunger = clamp(p.hunger + 18, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
-        this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.');
+        p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = 4; life.charge = 0; life.dissonant = false; if (late) p.discipline = clamp(p.discipline + 1, 0, 100); p.hunger = clamp(p.hunger + 18 - refuge, 0, 100); p.bond = clamp(p.bond + refuge * .25, 0, 100); p.morale = clamp(p.morale + 8, 0, 100); p.bond = clamp(p.bond + 2, 0, 100);
+        this.audio.play('heal'); this.toast('Le duo s’est reposé jusqu’au matin.'); this.noteStep('sleep'); this.startAct('sleep');
+      } else if (action === 'wait') {
+        this.advanceTime(180);
+        this.toast(`Trois heures ont passé. ${this.getWeather().name} sur Nox Arca.`);
       } else if (action === 'feed') {
         this.useItem('ration');
       } else if (action === 'core-heal') {
@@ -3881,9 +4562,9 @@ import {
       } else if (action === 'craft-ether') {
         if (this.consumeItem('spore', 1) && this.consumeItem('scrap', 1)) { this.state.inventory.ether += 1; this.toast('Un condensat d’écho synthétisé.'); }
       } else if (action === 'clinic-free') {
-        const today = formatTime(this.state.timeMinutes).day; this.state.dailyClinicDay = today; p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 15, 0, 100); this.audio.play('heal');
+        const today = formatTime(this.state.timeMinutes).day; this.state.dailyClinicDay = today; this.state.companion.life.dissonant = false; p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 15, 0, 100); this.audio.play('heal');
       } else if (action === 'clinic-full') {
-        if (this.spendCredits(65)) { p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 40, 0, 100); this.audio.play('heal'); }
+        if (this.spendCredits(65)) { this.state.companion.life.dissonant = false; p.hp = p.maxHp; p.mp = p.maxMp; p.fatigue = clamp(p.fatigue - 40, 0, 100); this.audio.play('heal'); }
       } else if (action === 'clinic-morale') {
         if (this.spendCredits(40)) { p.morale = clamp(p.morale + 20, 0, 100); p.bond = clamp(p.bond + 5, 0, 100); this.audio.play('heal'); }
       } else if (action === 'arena-challenge') {
@@ -3895,12 +4576,18 @@ import {
         if (this.state.arenaCups.active) { this.toast('Termine ou abandonne la coupe en cours avant le Champion.'); return; }
         const enemy = this.makeEnemy({ id: 'arena_elite', name: 'COLOSSE CHITINEUX', style: 'titan', color: '#ffcf6e', level: Math.max(8, p.level + 1) }, { boss: true });
         enemy.arena = true; enemy.eliteReward = !this.state.arenaEliteRewardClaimed; this.closeOverlays(); this.startBattle(enemy); return;
+      } else if (action.startsWith('drill:')) {
+        this.openTrial('SÉANCE DES CLOCHES', 'Frappe quand le battant traverse la zone claire.', this.state.trainingLevel, (hits) => {
+          this.handleServiceClick({ target: { closest: () => ({ dataset: { serviceAction: `train:${action.slice(6)}:${hits === 3 ? 1 : 0}` } }) } });
+          this.toast(hits === 3 ? 'Accord parfait : +3 au lieu de +2.' : 'Séance terminée : +2.');
+        });
+        return;
       } else if (action.startsWith('train:')) {
-        const stat = action.split(':')[1];
+        const [, stat, perfect] = action.split(':'); const bonus = Number(perfect) || 0;
         const cost = 28 + this.state.trainingLevel * 4;
         if (p.fatigue >= 88) this.toast('Ton partenaire est trop fatigué.');
         else if (this.spendCredits(cost)) {
-          p[stat] += 2; if (stat === 'guard') { p.maxHp += 5; p.hp += 5; } if (stat === 'spirit') { p.maxMp += 4; p.mp += 4; }
+          p[stat] += 2 + bonus; shiftWeight(p, EFFORT.training); if (stat === 'guard') { p.maxHp += 5; p.hp += 5; } if (stat === 'spirit') { p.maxMp += 4; p.mp += 4; }
           p.fatigue = clamp(p.fatigue + 18, 0, 100); p.hunger = clamp(p.hunger + 8, 0, 100); p.discipline = clamp(p.discipline + 2, 0, 100); this.advanceTime(120); this.state.trainingLevel += 1; this.audio.play('skill'); this.checkEvolution();
         }
       } else if (action.startsWith('track:')) {
@@ -3912,7 +4599,7 @@ import {
       } else if (action === 'care-balance') {
         if (this.consumeItem('incense', 1)) { p.hunger = clamp(p.hunger - 20, 0, 100); p.fatigue = clamp(p.fatigue - 20, 0, 100); p.bond = clamp(p.bond + 5, 0, 100); this.audio.play('heal'); }
       } else if (action.startsWith('buy:')) {
-        const id = action.split(':')[1]; const item = ITEMS[id]; if (item && this.spendCredits(item.price)) { this.state.inventory[id] = (this.state.inventory[id] || 0) + 1; this.toast(`${item.name} acheté.`); }
+        const id = action.split(':')[1]; const item = ITEMS[id]; if (item && this.spendCredits(getPrice(item.price, getCityEvent(this.state)))) { this.state.inventory[id] = (this.state.inventory[id] || 0) + 1; this.toast(`${item.name} acheté.`); }
       } else if (action === 'sell-spore') {
         if (this.consumeItem('spore', 1)) { this.state.credits += 12; this.toast('+12 crédits.'); }
       } else if (action === 'sell-scrap') {
@@ -3921,6 +4608,10 @@ import {
         if (this.spendCredits(35)) { this.state.expeditionActive = true; this.state.expeditionReadyAt = this.state.timeMinutes + 360; this.toast('Rook-Ø est parti pour six heures.'); }
       } else if (action === 'expedition-claim') {
         const credits = irand(80, 150); const spores = irand(1, 3); const scraps = irand(1, 3); this.state.credits += credits; this.state.inventory.spore += spores; this.state.inventory.scrap += scraps; if (chance(.28)) this.state.inventory.coreSeed += 1; this.state.expeditionActive = false; this.toast(`Convoi : +${credits} crédits, +${spores} spores, +${scraps} alliages.`); this.audio.play('victory');
+      } else if (action.startsWith('rift:')) {
+        const { rift } = this.state.companion;
+        if (action === 'rift:leave') this.leaveRift();
+        else { if (!rift.active) rift.active = { depth: 1, bank: 0 }; this.enterRift(); return; }
       } else if (action === 'security-report') {
         this.showDialogue('KHEPRI-7', [this.canEnterVoid() ? 'Le dernier sceau est ouvert. La Porte violette est stable.' : `Le sceau exige encore ${Math.max(0, 100 - this.getCityScore())} points de cité et ${Math.max(0, 4 - this.getShardCount())} Éclat(s).`]); return;
       } else if (action === 'security-drill') {
@@ -3963,7 +4654,7 @@ import {
     showEvolutionAnalysis() {
       const p = this.state.partner;
       const decision = evaluateEvolution(p);
-      const forecast = FORMS[decision.previewTargetFormId];
+      const forecast = FORMS[decision.previewTargetFormId]; const secret = this.getSecretForm();
       if (!forecast) {
         this.showDialogue('MNÉMO-0', ['Forme finale atteinte. La prochaine transformation possible sera une renaissance volontaire.']);
         return;
@@ -3974,25 +4665,46 @@ import {
       this.showDialogue('MNÉMO-0', [
         `${decision.pathName} : ${forecast.name} est la trajectoire dominante. Stabilité des soins ${Math.round(decision.care.stability)} %, lien ${Math.round(p.bond)}, discipline ${Math.round(p.discipline)}.`,
         `${readiness} Faim, fatigue, moral, erreurs de soin et équilibre des aptitudes peuvent encore modifier la trajectoire.`,
+        ...(secret ? [`Anomalie : aucune des quatre voies n’explique ce que je lis. Indice : ${SECRET_FORMS[secret].hint}`] : []),
       ]);
     }
 
+    enterRift() {
+      const { depth } = this.state.companion.rift.active; const stage = describeRift(depth, this.state.partner.level);
+      const enemy = this.makeEnemy(stage.source, { boss: stage.boss, patrolId: null, level: stage.level });
+      for (const [key, factor] of Object.entries(stage.law.factors)) enemy[key] = Math.round(enemy[key] * factor);
+      enemy.hp = enemy.maxHp; enemy.rift = depth; enemy.riftLaw = stage.law.name; enemy.credits = 0; enemy.xp = Math.round(enemy.xp * .5);
+      this.closeOverlays();
+      this.startBattle(enemy);
+    }
+
+    leaveRift() {
+      const { rift } = this.state.companion;
+      if (!rift.active) return;
+      this.state.credits = Math.min(SAVE_VALUE_LIMITS.counter, this.state.credits + rift.active.bank);
+      this.toast(`Remontée réussie : +${rift.active.bank} crédits.`, 3000);
+      rift.active = null;
+      this.updateHud(); this.saveGame(false);
+    }
+
     confirmRebirth() {
-      const accepted = window.confirm('La renaissance ramène le partenaire au niveau 1 et au stade I, tout en transmettant une partie de ses statistiques. La ville et les objets restent intacts. Continuer ?');
+      const accepted = window.confirm('La renaissance ramène le partenaire au niveau 1 et au stade I, tout en transmettant une partie de ses statistiques, davantage s’il est âgé. La ville et les objets restent intacts. Continuer ?');
       if (!accepted) return;
       const p = this.state.partner;
       const starter = STARTERS.find((entry) => entry.id === p.starter) || STARTERS[0];
+      const share = getInheritance(p.ageDays);
       const bonus = {
-        power: Math.floor(Math.max(0, p.power - starter.stats.power) * .28),
-        guard: Math.floor(Math.max(0, p.guard - starter.stats.guard) * .28),
-        spirit: Math.floor(Math.max(0, p.spirit - starter.stats.spirit) * .28),
-        speed: Math.floor(Math.max(0, p.speed - starter.stats.speed) * .28),
+        power: Math.floor(Math.max(0, p.power - starter.stats.power) * share),
+        guard: Math.floor(Math.max(0, p.guard - starter.stats.guard) * share),
+        spirit: Math.floor(Math.max(0, p.spirit - starter.stats.spirit) * share),
+        speed: Math.floor(Math.max(0, p.speed - starter.stats.speed) * share),
       };
       const previousName = p.name;
       const rebirths = p.rebirths + 1;
       const evolutions = [...p.evolutions];
       this.state.partner = makeDefaultState(starter).partner;
       this.state.partnerCare = normalizeCareState();
+      this.state.companion.life = normalizeCompanion().life;
       this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       Object.assign(this.state.partner, {
         name: previousName, rebirths, evolutions,
@@ -4007,7 +4719,7 @@ import {
       this.state.partner.maxMp += bonus.spirit * 2; this.state.partner.mp = this.state.partner.maxMp;
       this.audio.play('evolution'); this.flash = 1;
       this.closeOverlays();
-      this.showDialogue('LE CŒUR', [`${previousName} revient sous sa forme initiale, mais son nouveau corps porte la mémoire de ${rebirths} cycle(s).`, 'Les évolutions déjà découvertes restent inscrites dans les Archives.']);
+      this.showDialogue('LE CŒUR', [`${previousName} revient sous sa forme initiale, mais son nouveau corps porte la mémoire de ${rebirths} cycle(s)${this.state.companion.techniques.known.length ? ' et tous les gestes appris auprès des Échos' : ''}.`, 'Les évolutions déjà découvertes restent inscrites dans les Archives.']);
       this.saveGame(false);
     }
 
@@ -4035,6 +4747,9 @@ import {
         enemy: deepClone(enemy),
         phase: 'player',
         timer: 0,
+        instinctTimer: 0,
+        cheered: true,
+        learned: null,
         turn: 1,
         allyGuard: false,
         enemyGuard: false,
@@ -4049,12 +4764,15 @@ import {
         result: null,
         log: enemy.arenaCupId
           ? `${ARENA_CUPS[enemy.arenaCupId].name} · Manche ${enemy.arenaCupRound + 1}/3 · ${enemy.name}`
-          : `${enemy.name} bloque le passage.`,
+          : enemy.rift ? `Palier ${enemy.rift} · ${enemy.riftLaw} · ${enemy.name}` : `${enemy.name} bloque le passage.`,
       };
+      const { guide } = this.state.companion;
+      if (!guide.off && guide.done.includes('victory') && !guide.done.includes('instinct')) this.battle.log = 'Nouveau : INSTINCT le laisse agir seul. SOUTENIR, au moment de l’impact, accorde votre lien.';
       this.gamepadCommandIndex = 0;
       DOM.battleUi.classList.remove('hidden');
       this.buildBattleCommands();
       this.updateBattleUi();
+      this.enemyCry(enemy, 'call');
       this.fade = .45;
       this.fadeColor = enemy.color;
     }
@@ -4075,20 +4793,75 @@ import {
         <button data-command="encourage"><strong>4 · ENCOURAGER</strong><small>Renforce obéissance, moral et PE.</small></button>
         <button data-command="item"><strong>5 · SOIN RAPIDE</strong><small>Utilise automatiquement le meilleur objet.</small></button>
         <button data-command="sync"><strong>6 · UNISSON</strong><small>Effet propre à ${form?.name || 'la forme'} · disponible à 100 %.</small></button>
+        ${this.state.companion.techniques.equipped.map((id, index) => `<button data-command="tech:${id}"><strong>${7 + index} · ${TECHNIQUES[id].technique}</strong><small>${TECHNIQUES[id].text} ${TECHNIQUES[id].cost} PE.</small></button>`).join('')}
       `;
+      this.renderTactics();
+    }
+
+    renderTactics() {
+      const { techniques: { instinct, stance }, guide } = this.state.companion;
+      // Les consignes n'apparaissent qu'après une première victoire guidée.
+      DOM.battleTactics.classList.toggle('hidden', !guide.off && !guide.done.includes('victory'));
+      DOM.battleTactics.innerHTML = `
+        <button type="button" data-tactic="instinct" aria-pressed="${instinct}"><kbd>R</kbd>${instinct ? 'INSTINCT' : 'ORDRES'}</button>
+        <button type="button" data-tactic="stance" title="${STANCES[stance].text}"><kbd>T</kbd>${STANCES[stance].name}</button>
+        <button type="button" data-tactic="cheer"><kbd>ESPACE</kbd>SOUTENIR À L’IMPACT</button>`;
+    }
+
+    setTactic(kind) {
+      const tactics = this.state.companion.techniques;
+      if (kind === 'instinct') tactics.instinct = !tactics.instinct; else tactics.stance = nextStance(tactics.stance);
+      if (this.battle) this.battle.instinctTimer = 0;
+      if (tactics.instinct) this.noteStep('instinct');
+      this.audio.play('ui'); this.renderTactics();
+      this.announce(kind === 'instinct' ? (tactics.instinct ? 'Mode instinct : le partenaire agit seul.' : 'Mode ordres.') : `Consigne ${STANCES[tactics.stance].name}. ${STANCES[tactics.stance].text}`);
+    }
+
+    /** Un seul essai par coup porté : accorder le lien sur une frappe alliée, amortir un coup reçu. */
+    cheer() {
+      const b = this.battle;
+      if (!b || b.cheered || b.ended || b.phase === 'player') return;
+      b.cheered = true;
+      const p = this.state.partner; const lunge = b.lastTarget === 'enemy' ? b.allyLunge : b.enemyLunge;
+      if (lunge <= .08) return;
+      if (b.lastTarget === 'enemy') { this.gainBattleSync(6); this.pushBattleEffect('ally', { text: 'ACCORD', support: true, color: '#ffe27a' }); } else {
+        const spared = Math.min(p.maxHp - p.hp, Math.ceil(b.lastHit * .15));
+        p.hp += spared; this.pushBattleEffect('ally', { text: `AMORTI +${spared}`, support: true, color: '#8de7ff' });
+      }
+      this.audio.play('lantern');
+    }
+
+    getBattleKeys() {
+      return [['1', 'attack'], ['2', 'skill'], ['3', 'guard'], ['4', 'encourage'], ['5', 'item'], ['6', 'sync'],
+        ...this.state.companion.techniques.equipped.map((id, index) => [String(7 + index), `tech:${id}`])];
+    }
+
+    noteTechnique(style, points) {
+      const learned = observeTechnique(this.state.companion.techniques, style, points);
+      if (learned && this.battle) { this.battle.learned = learned; this.buildBattleCommands(); }
+      return learned;
     }
 
     updateBattle(dt, gamepad) {
       if (!this.battle) return;
       const b = this.battle;
-      b.allyLunge = Math.max(0, b.allyLunge - dt * 3.8);
-      b.enemyLunge = Math.max(0, b.enemyLunge - dt * 3.8);
-      b.hitAlly = Math.max(0, b.hitAlly - dt * 4.5);
-      b.hitEnemy = Math.max(0, b.hitEnemy - dt * 4.5);
-      b.skillBurst = Math.max(0, b.skillBurst - dt * 2.8);
+      if (b.phase !== 'player' && (this.input.consume(' ', 'e') || gamepad.action)) this.cheer();
+      if (this.input.consume('r') || gamepad.cancel) this.setTactic('instinct');
+      if (this.input.consume('t') || gamepad.menu) this.setTactic('stance');
+      // Arrêt sur impact : quelques images figées donnent leur poids aux coups.
+      if (b.hitStop > 0) { b.hitStop -= dt; this.updateBattleUi(); return; }
+      const reducedMotion = this.getAccessibilitySettings().reducedMotion;
+      for (const [lunge, hit] of [['allyLunge', 'hitEnemy'], ['enemyLunge', 'hitAlly']]) {
+        const before = b[lunge];
+        b[lunge] = Math.max(0, before - dt * 2.4);
+        if (before > IMPACT && b[lunge] <= IMPACT && b[hit] > 0 && !reducedMotion) b.hitStop = .07;
+        if (b[lunge] <= IMPACT) b[hit] = Math.max(0, b[hit] - dt * 3.6);
+      }
+      b.effects = (b.effects || []).filter((effect) => (effect.age += dt) < 1.25);
+      b.skillBurst = Math.max(0, b.skillBurst - dt * 2.8); b.helperLunge = Math.max(0, (b.helperLunge || 0) - dt * 1.8);
 
       if (b.phase === 'player') {
-        const keyCommands = [['1', 'attack'], ['2', 'skill'], ['3', 'guard'], ['4', 'encourage'], ['5', 'item'], ['6', 'sync']];
+        const keyCommands = this.getBattleKeys();
         for (const [key, command] of keyCommands) {
           if (this.input.consume(key)) {
             this.gamepadCommandIndex = keyCommands.findIndex((entry) => entry[1] === command);
@@ -4105,6 +4878,12 @@ import {
         if (gamepad.action) {
           const selected = keyCommands[this.gamepadCommandIndex]?.[1] || 'attack';
           this.battleCommand(selected);
+        }
+        const { instinct, stance, equipped } = this.state.companion.techniques;
+        if (instinct && b.phase === 'player' && (b.instinctTimer += dt) > .95) {
+          b.instinctTimer = 0;
+          const partner = this.state.partner;
+          this.battleCommand(chooseInstinct({ stance, partner, battle: b, equipped, inventory: this.state.inventory, signature: getTechniqueProfile(partner.formId) }), true);
         }
       } else if (b.timer > 0) {
         b.timer -= dt;
@@ -4129,9 +4908,18 @@ import {
       this.battle.sync = clamp(this.battle.sync + amount * multiplier, 0, 100);
     }
 
-    battleCommand(command) {
+    /** Effet visuel d'un échange : `side` désigne la cible. N'influe jamais sur les règles. */
+    pushBattleEffect(side, options) {
+      if (!options.support) { this.battle.cheered = false; this.battle.lastTarget = side; this.battle.lastHit = Number(options.text) || 0; }
+      this.battle.effects = [...(this.battle.effects || []), { side, age: 0, ...options }];
+    }
+
+    /** `instinct` : le partenaire choisit seul. Il obéit alors toujours, mais frappe un peu moins fort. */
+    battleCommand(command, instinct = false) {
       const b = this.battle;
       if (!b || b.phase !== 'player' || b.ended) return;
+      b.instinctTimer = 0;
+      const edge = (instinct ? .92 : 1) * (this.state.companion.life.dissonant ? .92 : 1);
       const p = this.state.partner;
       const form = FORMS[p.formId];
       const obedienceBase = .54 + p.discipline * .0026 + p.bond * .0018 + p.morale * .0008 + b.focus * .08 + this.getDifficulty().obedience;
@@ -4155,7 +4943,8 @@ import {
           battle: b,
           damage: strike.amount + bondBonus,
         });
-        b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1;
+        b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1; b.allyRanged = true;
+        this.pushBattleEffect('enemy', { text: resolution.damage, critical: true, ranged: true, unison: true, color: form?.color || '#8de7ff' });
         this.flash = .8; this.shake = .8; this.audio.play('evolution');
         this.spawnParticles(480, 250, form?.color || '#8de7ff', 58, 210);
         this.setBattleLog(`${resolution.variant.name} : ${p.name} et son Gardien infligent ${resolution.damage} dégâts et réaccordent leur lien.`);
@@ -4170,7 +4959,7 @@ import {
         p.mp = clamp(p.mp + 7 + Math.floor(p.spirit * .08), 0, p.maxMp);
         b.focus = clamp(b.focus + 1, 0, 2);
         this.gainBattleSync(25);
-        this.audio.play('heal');
+        this.audio.play('heal'); this.pushBattleEffect('ally', { text: 'LIEN RENFORCÉ', support: true, color: '#b9fff2' });
         this.setBattleLog(`${p.name} comprend ton intention. Le prochain ordre sera plus fiable.`);
         this.afterPlayerAction();
         return;
@@ -4188,13 +4977,15 @@ import {
           return;
         }
         this.gainBattleSync(6);
+        this.pushBattleEffect('ally', { text: 'SOIN', support: true, color: '#8bf0b2' });
         this.setBattleLog('Le lien transmet le soin sans interrompre le combat.');
         this.afterPlayerAction();
         return;
       }
 
-      const obeyed = chance(obedience + (command === 'guard' ? .08 : 0));
+      const obeyed = instinct || chance(obedience + (command === 'guard' ? .08 : 0));
       if (!obeyed) {
+        this.state.companion.life.moment = 'defiance';
         p.morale = clamp(p.morale - 3, 0, 100);
         p.discipline = clamp(p.discipline + .35, 0, 100);
         b.focus = 0;
@@ -4202,7 +4993,8 @@ import {
           const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
           const damage = this.calculateDamage(p, b.enemy, .72, false, enemyWasGuarding);
           const damageResult = resolveFinalBossDamage(b.enemy, damage.amount);
-          b.allyLunge = 1; b.hitEnemy = 1; this.shake = .25; this.audio.play('hit');
+          b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = .25; this.audio.play('hit');
+          this.pushBattleEffect('enemy', { text: damage.amount, color: form.color });
           this.gainBattleSync(5);
           this.setBattleLog(`${p.name} ignore l’ordre mais improvise une attaque : ${damage.amount} dégâts.`);
           if (this.handleEnemyDamageResult(damageResult)) return;
@@ -4219,14 +5011,16 @@ import {
       let damageResult = null;
       if (command === 'attack') {
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
-        const damage = this.calculateDamage(p, b.enemy, 1.0, false, enemyWasGuarding);
+        const damage = this.calculateDamage(p, b.enemy, edge, false, enemyWasGuarding);
         damageResult = resolveFinalBossDamage(b.enemy, damage.amount);
-        b.allyLunge = 1; b.hitEnemy = 1; this.shake = damage.critical ? .5 : .25; this.audio.play('hit');
+        b.allyLunge = 1; b.hitEnemy = 1; b.allyRanged = false; this.shake = damage.critical ? .5 : .25; this.audio.play('hit'); this.enemyCry(b.enemy, 'hurt');
+        this.pushBattleEffect('enemy', { text: damage.amount, critical: damage.critical, color: form.color });
         this.spawnParticles(690, 245, form.color, damage.critical ? 24 : 12, 105);
         this.gainBattleSync(damage.critical ? 18 : 13);
         this.setBattleLog(`${p.name} frappe : ${damage.amount} dégâts${damage.critical ? ' — COUP CRITIQUE !' : ''}`);
-      } else if (command === 'skill') {
-        const profile = getTechniqueProfile(p.formId);
+      } else if (command === 'skill' || TECHNIQUES[command.slice(5)]) {
+        const learned = command === 'skill' ? null : TECHNIQUES[command.slice(5)];
+        const profile = learned || getTechniqueProfile(p.formId);
         const cost = profile.cost;
         if (p.mp < cost) {
           this.setBattleLog(`Il faut ${cost} PE pour utiliser ${profile.technique}.`);
@@ -4242,20 +5036,24 @@ import {
         const spiritDamage = profile.scaling === 'spirit' || profile.scaling === 'hybrid';
         const enemyWasGuarding = consumeGuard(b, 'enemyGuard');
         const guardBroken = enemyWasGuarding && profile.effect.breaksEnemyGuard === true;
-        const damage = this.calculateDamage(techniqueActor, b.enemy, profile.damageMultiplier, spiritDamage, enemyWasGuarding && !guardBroken, profile);
+        const weatherBonus = getWeatherTechniqueMultiplier(this.getWeather(), form.style);
+        const damage = this.calculateDamage(techniqueActor, b.enemy, profile.damageMultiplier * weatherBonus * edge, spiritDamage, enemyWasGuarding && !guardBroken, profile);
         const resolution = resolveTechnique({
           formId: p.formId,
           actor: p,
           target: b.enemy,
           battle: b,
           damage: damage.amount,
+          learned,
         });
         damageResult = resolution.damageResult;
-        b.allyLunge = .65; b.hitEnemy = 1; b.skillBurst = 1; this.shake = .45; this.audio.play('skill');
+        b.allyLunge = 1; b.hitEnemy = 1; b.skillBurst = 1; b.allyRanged = true; this.shake = .45;
+        this.pushBattleEffect('enemy', { text: resolution.damage, critical: damage.critical, ranged: true, color: form.color }); this.audio.play('skill'); this.enemyCry(b.enemy, 'hurt');
         this.spawnParticles(685, 240, form.color, 30, 150);
         this.gainBattleSync(profile.syncGain + (damage.critical ? 5 : 0));
         const effectNotes = [];
         if (guardBroken) effectNotes.push('garde ennemie brisée');
+        if (weatherBonus > 1) effectNotes.push(`${this.getWeather().name.toLowerCase()} favorable`);
         if (resolution.effect.hpRestored) effectNotes.push(`+${Math.round(resolution.effect.hpRestored)} PV`);
         if (resolution.effect.mpRestored) effectNotes.push(`+${Math.round(resolution.effect.mpRestored)} PE`);
         if (resolution.effect.enemyPowerReduced) effectNotes.push('puissance ennemie réduite');
@@ -4264,7 +5062,7 @@ import {
       } else if (command === 'guard') {
         b.allyGuard = true;
         p.mp = clamp(p.mp + 5, 0, p.maxMp);
-        this.gainBattleSync(10);
+        this.gainBattleSync(10); this.pushBattleEffect('ally', { text: 'EN GARDE', support: true, color: form.color });
         this.setBattleLog(`${p.name} se place entre toi et l’ennemi. Défense renforcée.`);
       }
 
@@ -4291,8 +5089,27 @@ import {
       return false;
     }
 
+    /** Renfort d'un habitant pendant une alerte, un tour sur deux. Renvoie true si le combat s'achève. */
+    helperTurn() {
+      const b = this.battle; const id = b.enemy.helper;
+      if (!id || b.turn % 2) return false;
+      const { partner: p } = this.state; const boost = hasFriend(id, this.state) ? 1.25 : 1; const { name, color } = RESIDENTS[id]; const { kind } = HELPERS[id];
+      const before = b.log.replace(/\.$/, ''); b.helperLunge = 1;
+      if (kind === 'strike') {
+        const damage = Math.round((6 + p.level * 2.4) * boost);
+        this.pushBattleEffect('enemy', { text: damage, color }); this.setBattleLog(`${before} · ${name} frappe : ${damage}.`);
+        return this.handleEnemyDamageResult(resolveFinalBossDamage(b.enemy, damage));
+      }
+      if (kind === 'ward') b.allyGuard = true;
+      else if (kind === 'heal') p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * .1 * boost));
+      else { this.gainBattleSync(16 * boost); p.mp = Math.min(p.maxMp, p.mp + Math.round(6 * boost)); }
+      const text = { ward: 'GARDE', heal: 'SOIN', focus: 'ACCORD' }[kind];
+      this.pushBattleEffect('ally', { text, support: true, color }); this.setBattleLog(`${before} · ${name} ${HELPERS[id].text}.`);
+      return false;
+    }
+
     afterPlayerAction() {
-      if (!this.battle || this.battle.ended) return;
+      if (!this.battle || this.battle.ended || this.helperTurn()) return;
       this.battle.phase = 'enemy-wait';
       this.battle.timer = .72;
     }
@@ -4326,13 +5143,15 @@ import {
         damage = this.calculateDamage(e, p, e.final ? 1.7 : 1.35, true, allyWasGuarding);
         this.audio.play('skill'); b.skillBurst = 1;
         this.setBattleLog(`${e.name} libère une technique : ${damage.amount} dégâts.`);
+        this.noteTechnique(e.style, 1);
       } else {
         damage = this.calculateDamage(e, p, 1.0, false, allyWasGuarding);
         this.audio.play('hit');
         this.setBattleLog(`${e.name} attaque : ${damage.amount} dégâts${damage.critical ? ' critiques' : ''}.`);
       }
       p.hp = clamp(p.hp - damage.amount, 0, p.maxHp);
-      b.enemyLunge = 1; b.hitAlly = 1; this.shake = damage.critical ? .55 : .28;
+      b.enemyRanged = useSpecial; this.pushBattleEffect('ally', { text: damage.amount, critical: damage.critical, ranged: useSpecial, color: e.color });
+      this.partnerCry('hurt'); b.enemyLunge = 1; b.hitAlly = 1; this.shake = damage.critical ? .55 : .28;
       this.spawnParticles(270, 270, e.color, damage.critical ? 24 : 12, 105);
       this.gainBattleSync(damage.critical ? 14 : 9);
 
@@ -4371,14 +5190,16 @@ import {
       DOM.battleLog.textContent = b.log;
       DOM.battleAllyName.textContent = `${p.name} · NIV. ${p.level}`;
       DOM.battleAllyHp.style.width = pct(p.hp, p.maxHp);
-      DOM.battleAllyStatus.textContent = b.allyGuard ? `EN GARDE · SYNCHRO ${Math.floor(b.sync)}%` : p.fatigue > 85 ? `ÉPUISÉ · SYNCHRO ${Math.floor(b.sync)}%` : `PE ${Math.ceil(p.mp)}/${p.maxMp} · SYNCHRO ${Math.floor(b.sync)}%`;
+      DOM.battleAllyStatus.textContent = b.allyGuard ? `EN GARDE · SYNCHRO ${Math.floor(b.sync)}%` : p.fatigue > 85 ? `ÉPUISÉ · SYNCHRO ${Math.floor(b.sync)}%` : `PV ${Math.ceil(p.hp)}/${p.maxHp} · PE ${Math.ceil(p.mp)}/${p.maxMp} · SYNCHRO ${Math.floor(b.sync)}%`;
       DOM.battleEnemyName.textContent = `${b.enemy.name} · NIV. ${b.enemy.level}`;
       DOM.battleEnemyHp.style.width = pct(b.enemy.hp, b.enemy.maxHp);
-      DOM.battleEnemyStatus.textContent = b.enemyGuard ? 'EN GARDE' : b.enemy.final && b.enemy.phaseTwo ? 'PHASE D’ANNULATION' : 'HOSTILE';
+      for (const bar of [DOM.battleAllyHp, DOM.battleEnemyHp]) bar.parentElement?.style.setProperty('--hp', bar.style.width);
+      DOM.battleEnemyStatus.textContent = b.enemyGuard ? 'EN GARDE' : b.enemy.final && b.enemy.phaseTwo ? 'PHASE D’ANNULATION' : isEnemyFocusing(b) ? 'SE CONCENTRE · TECHNIQUE' : 'HOSTILE';
+      DOM.battleEnemyStatus.dataset.focus = String(isEnemyFocusing(b) && !b.ended);
       DOM.battleCommands.querySelectorAll('button').forEach((button, index) => {
-        const syncCommand = button.dataset.command === 'sync';
+        const syncCommand = button.dataset.command === 'sync'; const cost = TECHNIQUES[button.dataset.command.slice(5)]?.cost || 0;
         const ready = syncCommand && b.sync >= 100;
-        button.disabled = b.phase !== 'player' || b.ended || (syncCommand && !ready);
+        button.disabled = b.phase !== 'player' || b.ended || (syncCommand && !ready) || p.mp < cost;
         button.classList.toggle('sync-ready', ready);
         button.classList.toggle('gamepad-selected', b.phase === 'player' && index === this.gamepadCommandIndex);
         button.setAttribute('aria-pressed', String(index === this.gamepadCommandIndex));
@@ -4393,10 +5214,10 @@ import {
       b.phase = 'resolve';
       b.timer = result === 'victory' ? 1.0 : 1.25;
       if (result === 'victory') {
-        this.audio.play('victory');
+        this.audio.play('victory'); this.enemyCry(b.enemy, 'fall');
         this.setBattleLog(`${b.enemy.name} est vaincu.`);
       } else {
-        this.audio.play('defeat');
+        this.audio.play('defeat'); this.partnerCry('fall');
         this.setBattleLog(`${this.state.partner.name} s’effondre. Le Cœur prépare un rappel d’urgence.`);
       }
     }
@@ -4417,7 +5238,10 @@ import {
         this.toast('Cette manche ne correspond plus à la série active. Reprends la coupe auprès de Skarn.', 5000);
         return;
       }
-      const p = this.state.partner;
+      const p = this.state.partner; const { companion } = this.state;
+      const foughtAt = this.state.timeMinutes;
+      const learned = this.noteTechnique(enemy.style, enemy.boss ? 2 : 1) || this.battle.learned;
+      if (companion.life.moment !== 'defiance') companion.life.moment = 'triumph';
       DOM.battleUi.classList.add('hidden');
       this.mode = 'world';
       document.body.classList.remove('in-battle');
@@ -4428,8 +5252,12 @@ import {
       const needPressure = getCycleScaling(this.state).needRateMultiplier;
       p.fatigue = clamp(p.fatigue + (enemy.boss ? 11 : 7) * needPressure, 0, 100);
       p.hunger = clamp(p.hunger + (enemy.boss ? 9 : 5) * needPressure, 0, 100);
+      const build = getBuild(p.weight, FORMS[p.formId]?.stage).id;
+      if (build === 'heavy' || getLifeAge(p.ageDays).id === 'dusk') p.fatigue = clamp(p.fatigue + 3, 0, 100);
+      if (build === 'light') p.hunger = clamp(p.hunger + 3, 0, 100);
+      shiftWeight(p, EFFORT.battle);
       this.advanceTime(enemy.boss ? 45 : 25);
-      const creditReward = Math.round(enemy.credits * (this.hasCityProject('beacon') ? 1.15 : 1));
+      const creditReward = Math.round(enemy.credits * (this.hasCityProject('beacon') ? 1.15 : 1) * (1 + getDistrictBalance(this.state).essor / 100));
       enemy.actualCredits = creditReward;
       this.state.credits += creditReward;
       this.state.wins[enemy.id] = (this.state.wins[enemy.id] || 0) + 1;
@@ -4438,6 +5266,7 @@ import {
         this.state.regionWins[regionId] = Number(this.state.regionWins[regionId] || 0) + 1;
       }
       if (enemy.guardianFlag) this.state.flags[enemy.guardianFlag] = true;
+      this.noteStep('victory');
       if (enemy.patrolId) {
         if (!this.state.patrolVictories.includes(enemy.patrolId)) this.state.patrolVictories.push(enemy.patrolId);
         const respawnDelay = Math.round(260 * getCycleScaling(this.state).patrolRespawnMultiplier);
@@ -4453,6 +5282,14 @@ import {
         this.state.arenaEliteRewardClaimed = true;
       }
       if (enemy.arena) this.state.arenaWins += 1;
+      const alert = enemy.cityAlert && getCityEvent({ ...this.state, timeMinutes: foughtAt });
+      if (alert) finishEvent(alert, this.state);
+      const trophy = enemy.rift ? getRiftTrophy(enemy.rift) : null;
+      if (enemy.rift) {
+        companion.rift.best = Math.max(companion.rift.best, enemy.rift);
+        companion.rift.active = { depth: enemy.rift + 1, bank: getRiftBank(enemy.rift) };
+        if (trophy) this.state.inventory[trophy] += 1;
+      }
       if (cupResult) {
         this.state.arenaCups = cupResult.state;
         if (cupResult.reward) {
@@ -4481,6 +5318,11 @@ import {
       this.saveGame(false);
 
       const afterProgress = () => {
+        if (!learned) { presentResult(); return; }
+        const taught = TECHNIQUES[learned]; const equipped = companion.techniques.equipped.includes(learned);
+        this.showDialogue('TECHNIQUE APPRISE', [`À force d’observer, ${p.name} a compris le geste : ${taught.technique}. ${taught.text}`, equipped ? 'Elle est prête pour le prochain combat.' : 'Équipe-la depuis la Console, onglet Partenaire.'], presentResult);
+      };
+      const presentResult = () => {
         if (cupResult) {
           const summary = cupResult.completed
             ? [
@@ -4492,6 +5334,16 @@ import {
               'Tu peux préparer ton partenaire avant la prochaine manche. Skarn conserve ta place même si tu quittes la cité ou recharges ta partie.',
             ];
           this.showDialogue('SKARN — COUPES DE LA CITÉ', summary, () => this.openService('arena', RESIDENTS.skarn.name));
+        } else if (enemy.rift) {
+          const next = describeRift(enemy.rift + 1, p.level); const { bank } = companion.rift.active;
+          this.showDialogue('FAILLE PROFONDE', [
+            `Palier ${enemy.rift} franchi. Mise : ${bank} crédits.${trophy ? ` Trophée conservé : ${ITEMS[trophy].name}.` : ''} Il reste ${Math.ceil(p.hp)}/${p.maxHp} PV et ${Math.ceil(p.mp)}/${p.maxMp} PE.`,
+            `Palier ${enemy.rift + 1}${next.boss ? ' — Veilleur' : ''} · ${next.law.name} : ${next.law.text}.`,
+          ], null, {
+            choicePrompt: `Continuer double le risque : une chute vide la mise de ${bank} crédits.`,
+            choices: [{ id: 'down', label: 'Descendre encore' }, { id: 'up', label: `Remonter · +${bank} crédits` }],
+            onChoice: (choice) => { if (choice.id === 'down') this.enterRift(); else this.leaveRift(); },
+          });
         } else if (enemy.final) {
           this.showEnding();
         } else if (presentRecruitment) {
@@ -4513,7 +5365,7 @@ import {
         this.showDialogue('ÉVOLUTION DU LIEN', [
           `${p.name} dépasse les limites de son ancien corps. Les soins, les ordres et les combats vécus ensemble choisissent sa nouvelle forme.`,
           `${p.name} devient ${form.name}. Nouvelle technique : ${form.technique}.`,
-        ], afterProgress);
+        ], afterProgress, { evolution: this.getEvolutionScene(progress.evolution) });
       } else if (progress.levels.length) {
         this.showDialogue('PROGRESSION', [`${p.name} atteint le niveau ${p.level}. Ses statistiques et ses réserves augmentent.`], afterProgress);
       } else afterProgress();
@@ -4521,7 +5373,8 @@ import {
 
     resolveDefeat() {
       const enemy = this.battle.enemy;
-      const arena = Boolean(enemy.arena);
+      const arena = Boolean(enemy.arena || enemy.rift);
+      if (enemy.rift) this.state.companion.rift.active = null;
       const failedCup = enemy.arenaCupId ? ARENA_CUPS[enemy.arenaCupId] : null;
       if (failedCup) this.state.arenaCups = abandonArenaCup(this.state.arenaCups);
       DOM.battleUi.classList.add('hidden');
@@ -4529,6 +5382,13 @@ import {
       document.body.classList.remove('in-battle');
       this.battle = null;
       const p = this.state.partner;
+      if (enemy.cityAlert) {
+        const alert = getCityEvent(this.state);
+        if (alert) finishEvent(alert, this.state);
+        p.hp = p.maxHp; this.checkAchievements(); this.updateHud(); this.saveGame(false);
+        this.showDialogue('LES VOLETS SE ROUVRENT', [`Les habitants sortent d’un seul pas. ${enemy.name} recule, puis s’efface. ${p.name} reprend son souffle : rien n’est perdu, et personne n’était seul.`]);
+        return;
+      }
       const lost = arena ? 0 : Math.floor(this.state.credits * this.getDifficulty().defeatLoss);
       this.state.credits -= lost;
       p.hp = p.maxHp;
@@ -4542,7 +5402,7 @@ import {
       this.reconcilePartnerCare();
       this.changeMap('city', 480, 360, null, 0);
       this.showDialogue('VESPERA — SIGNAL D’URGENCE', [
-        `Le Cœur a rappelé votre lien avant sa rupture. ${lost ? `${lost} crédits ont été perdus pendant l’extraction.` : 'L’Arène a couvert le coût de l’extraction.'}`,
+        `Le Cœur a rappelé votre lien avant sa rupture. ${lost ? `${lost} crédits ont été perdus pendant l’extraction.` : enemy.rift ? 'La mise de la descente est perdue ; tes propres crédits sont intacts.' : 'L’Arène a couvert le coût de l’extraction.'}`,
         failedCup ? `${failedCup.name} : la série est terminée. Les records et trophées déjà acquis sont conservés ; Skarn proposera une nouvelle tentative.` : '',
         'La défaite n’efface rien : entraîne ton partenaire, soigne ses besoins ou recrute de nouveaux services avant de repartir.',
       ]);
@@ -4571,18 +5431,25 @@ import {
       return Math.round(58 + level * level * 24 + level * 18);
     }
 
+    /** Seul un partenaire de stade 2 peut quitter les quatre voies. */
+    getSecretForm() {
+      const p = this.state.partner;
+      return FORMS[p.formId]?.stage === 2 ? findSecretForm(p, this.state.companion.techniques.known.length, this.isNight()) : null;
+    }
+
     checkEvolution(showDialogue = true) {
       const p = this.state.partner;
       const decision = evaluateEvolution(p);
-      const target = decision.targetFormId;
+      const secret = decision.eligible ? this.getSecretForm() : null;
+      const target = secret || decision.targetFormId;
       if (!target) return null;
       this.applyEvolution(target);
       if (showDialogue) {
         const evolved = FORMS[target];
         this.showDialogue('ÉVOLUTION DU LIEN', [
-          `${p.name} devient ${evolved.name} par la ${decision.pathName.toLowerCase()}.`,
-          `Nouvelle technique : ${evolved.technique}. La stabilité des soins était de ${Math.round(decision.care.stability)} %.`,
-        ]);
+          secret ? `${p.name} quitte les quatre voies. Personne n’a encore de mot pour ce qui vient.` : `${p.name} s’engage sur la ${decision.pathName.toLowerCase()}.`,
+          `${p.name} devient ${evolved.name}. Nouvelle technique : ${evolved.technique}. La stabilité des soins était de ${Math.round(decision.care.stability)} %.`,
+        ], null, { evolution: this.getEvolutionScene(target) });
       }
       return target;
     }
@@ -4591,9 +5458,10 @@ import {
       const p = this.state.partner;
       const form = FORMS[target];
       if (!form || p.formId === target) return;
-      p.formId = target;
+      this.evolvedFrom = p.formId; p.formId = target;
       if (!p.evolutions.includes(target)) p.evolutions.push(target);
       const stageBonus = form.stage === 2 ? 1 : 2;
+      shiftWeight(p, getIdealWeight(form.stage) - getIdealWeight(form.stage - 1));
       p.maxHp += 24 * stageBonus; p.hp = p.maxHp;
       p.maxMp += 16 * stageBonus; p.mp = p.maxMp;
       p.power += 4 * stageBonus; p.guard += 4 * stageBonus; p.spirit += 4 * stageBonus; p.speed += 3 * stageBonus;
@@ -4601,7 +5469,8 @@ import {
       if (['veilwing', 'seraph'].includes(target)) { p.spirit += 5 * stageBonus; p.maxMp += 14 * stageBonus; }
       if (['riftclaw', 'dreadmaw'].includes(target)) { p.power += 5 * stageBonus; p.speed += 3 * stageBonus; }
       if (['nexusfox', 'sovereign'].includes(target)) { p.bond = clamp(p.bond + 5, 0, 100); p.power += 2 * stageBonus; p.spirit += 2 * stageBonus; p.speed += 2 * stageBonus; }
-      this.audio.play('evolution'); this.flash = 1; this.spawnParticles(480, 270, form.color, 55, 180);
+      for (const [stat, amount] of Object.entries(SECRET_FORMS[target]?.gift || {})) p[stat] += amount;
+      this.spawnParticles(480, 270, form.color, 55, 180);
       this.updateHud();
       this.checkAchievements();
     }
@@ -4626,22 +5495,308 @@ import {
       });
     }
 
+    getWeather(theme = null) {
+      const key = theme || MAPS[this.state?.map]?.theme || 'city';
+      return getWeather(key, this.state?.timeMinutes || 0);
+    }
+
+    /** Prépare WebGL2 selon la préférence ; toute impossibilité ramène au rendu 2D complet. */
+    initRenderer() {
+      const graphics = this.audio.presentation.graphics;
+      if (graphics === 'classic') {
+        this.releaseRenderer();
+        return;
+      }
+      const quality = graphics === 'auto' ? 'high' : graphics;
+      if (!this.gpu) {
+        const canvas = document.createElement('canvas');
+        canvas.id = 'game-gpu';
+        canvas.setAttribute('aria-hidden', 'true');
+        this.gpu = createRenderEngine(canvas, { quality });
+        if (!this.gpu) return;
+        this.gpuCanvas = canvas;
+        DOM.canvas.before(canvas);
+        document.body.classList.add('gpu-active');
+      }
+      this.gpu.setQuality(quality);
+      this.gpu.setResolutionScale(1);
+      this.frameCost = { total: 0, count: 0 };
+      this.terrainKey = '';
+    }
+
+    releaseRenderer() {
+      this.gpuCanvas?.remove();
+      this.gpuCanvas = null;
+      this.gpu = null;
+      this.terrain = null;
+      this.terrainKey = '';
+      ctx = uiCtx;
+      document.body.classList.remove('gpu-active');
+    }
+
+    /** En mode automatique, la définition baisse avant la fluidité, sans remonter pour éviter les oscillations. */
+    regulateResolution(milliseconds, targetInterval) {
+      if (!this.gpu || this.audio.presentation.graphics !== 'auto' || milliseconds > 400 || milliseconds <= 0) return;
+      this.frameCost.total += milliseconds;
+      this.frameCost.count += 1;
+      if (this.frameCost.count < 75) return;
+      const average = this.frameCost.total / this.frameCost.count;
+      this.frameCost = { total: 0, count: 0 };
+      if (average <= Math.max(23, targetInterval * 1.35)) return;
+      if (this.gpu.resolutionScale > .55) this.gpu.setResolutionScale(this.gpu.resolutionScale - .15);
+      else if (this.gpu.quality !== 'eco') this.gpu.setQuality('eco');
+    }
+
+    updateSky(dt, reducedMotion) {
+      const inPlay = Boolean(this.state) && ['world', 'battle', 'ending'].includes(this.mode);
+      const { channels } = this.getWeather(inPlay ? null : 'city');
+      if (!reducedMotion) this.wind += dt * (.12 + channels.wind * 1.5);
+      this.lightning = reducedMotion ? 0 : Math.max(0, this.lightning - dt * 2.6);
+      if (inPlay && channels.storm > .35) {
+        this.nextLightning -= dt;
+        if (this.nextLightning <= 0) {
+          this.nextLightning = rand(6, 15);
+          if (!reducedMotion) this.lightning = .7;
+          this.audio.weather.thunder(this.audio.presentation.weather / 100 * channels.storm);
+        }
+      }
+      const player = this.state?.player;
+      const nearWater = this.mode === 'world' && player && this.terrain
+        ? Math.max(sampleWater(this.terrain, player.x, player.y), sampleWater(this.terrain, player.x - 60, player.y), sampleWater(this.terrain, player.x + 60, player.y), sampleWater(this.terrain, player.x, player.y + 50)) : 0;
+      this.audio.weather.update({
+        channels: inPlay ? channels : { rain: 0, wind: 0, dust: 0 },
+        water: nearWater, volume: this.audio.presentation.weather / 100, time: this.elapsed,
+      });
+    }
+
+    getBuildingSites() {
+      return Object.entries(BUILDINGS).map(([id, building]) => ({
+        id, ...building,
+        built: this.state.recruited.some((residentId) => RESIDENTS[residentId]?.building === id),
+      }));
+    }
+
+    /** Relief et décor gravé ne sont reconstruits qu'à l'entrée d'une carte ou après un recrutement. */
+    prepareTerrain(map) {
+      const sites = map.id === 'city' ? this.getBuildingSites() : [];
+      const key = `${map.id}:${sites.filter(({ built }) => built).map(({ id }) => id).join(',')}`;
+      if (key === this.terrainKey) return;
+      this.terrainKey = key;
+      this.terrain = buildTerrainField(map, sites);
+      const decal = document.createElement('canvas');
+      decal.width = W * 2; decal.height = H * 2;
+      const previous = ctx;
+      ctx = decal.getContext('2d');
+      ctx.setTransform(2, 0, 0, 2, 0, 0);
+      this.drawSectorIdentity(map);
+      this.drawTrails(map);
+      this.renderMapGeometry(map);
+      for (const site of sites) {
+        if (!site.built) continue;
+        ctx.fillStyle = site.color; ctx.fillRect(site.x, site.y, site.w, site.h);
+      }
+      ctx = previous;
+      this.gpu.setMap({ theme: map.theme, accent: map.accent }, this.terrain, decal);
+    }
+
+    /** Sentiers usés entre les passages : la route principale se lit sans interface. */
+    drawTrails(map) {
+      const doors = map.openings || [];
+      if (doors.length < 2) return;
+      const inside = ({ x, y }) => ({ x: clamp(x, 40, W - 40), y: clamp(y, 88, H - 30) });
+      const [hub, ...others] = [...doors].map(inside).sort((a, b) => b.y - a.y);
+      ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const door of others) {
+        const route = findTrail(hub, door, map.obstacles || []);
+        if (route.length < 3) continue;
+        for (const [width, alpha] of [[46, .05], [32, .07], [17, .09]]) {
+          ctx.strokeStyle = `rgba(255,226,190,${alpha})`; ctx.lineWidth = width; ctx.beginPath(); ctx.moveTo(route[0].x, route[0].y);
+          for (let index = 1; index < route.length - 1; index += 1) ctx.quadraticCurveTo(route[index].x, route[index].y, (route[index].x + route[index + 1].x) / 2, (route[index].y + route[index + 1].y) / 2);
+          ctx.lineTo(route.at(-1).x, route.at(-1).y); ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    collectLights(map) {
+      const night = 1 - getSun(this.state.timeMinutes).daylight;
+      const lights = [{ x: this.state.player.x, y: this.state.player.y - 6, radius: 150, color: '#a9dcff', power: .12 + night * .5 }];
+      const add = (x, y, radius, color, power = 1, z = 26) => lights.push({ x, y, radius, color, power, z });
+      if (map.id === 'city') {
+        const event = getCityEvent(this.state);
+        if (event?.live && !(event.id === 'alerte' && event.done)) add(EVENT_SPOT.x, EVENT_SPOT.y, 210, event.color, event.id === 'alerte' ? .8 + Math.sin(this.elapsed * 2) * .3 : .9);
+        add(480, 262, 300, '#8de7ff', .8 + this.getCityRank().level * .12, 40);
+        for (const portal of this.getCityPortals()) if (portal.unlocked) add(portal.x, portal.y, 150, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', 1.1);
+        for (const site of this.getBuildingSites()) if (site.built) add(site.x + site.w / 2, site.y + site.h + 12, 125, '#ffc27a', .15 + night * .9, 18);
+      } else {
+        if (map.sanctuary) add(map.sanctuary.x, map.sanctuary.y, 150, map.accent, .9);
+        if (map.shard && !this.state.flags[map.shard.collectFlag]) add(map.shard.x, map.shard.y, 190, map.accent, 1.3);
+        if (map.guardian && !this.state.flags[map.guardian.defeatFlag]) add(map.guardian.x, map.guardian.y, 170, map.guardian.color, .8);
+        if (map.boss && !this.state.finalBossDefeated) add(map.boss.x, map.boss.y, 240, map.boss.color, 1.2);
+        for (const obstacle of map.obstacles || []) {
+          if (obstacle.kind === 'molten-channel' || obstacle.kind === 'smelter') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 190, '#ff7a2c', 1.5, 20);
+          else if (obstacle.kind === 'sap-pool' || obstacle.kind === 'nerve-node') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 150, map.accent, .7, 20);
+        }
+        const mechanic = SECTOR_MECHANICS[map.id];
+        if (mechanic?.type === 'lanterns') mechanic.points.forEach((point, index) => { if (this.litLanterns.has(index)) add(point.x, point.y - 8, 165, '#ffb969', 1.5, 34); });
+        if (mechanic?.type === 'vents') mechanic.points.forEach((point, index) => { const cycle = getVentCycle(this.terrainClock, index); if (cycle.phase !== 'rest') add(point.x, point.y, 100, '#ff8a3c', cycle.phase === 'active' ? 1.6 : cycle.amount, 14); });
+        if (this.isSecretVisible(map.id)) add(SECTOR_SECRETS[map.id].x, SECTOR_SECRETS[map.id].y, 90, map.accent, .9, 18);
+        for (const event of map.events || []) if (!this.state.flags[event.onceFlag]) add(event.trigger.x, event.trigger.y, 95, map.accent, .7);
+      }
+      // Chaque lumière coûte à chaque pixel : seulement les huit lampes les plus proches, et dès que le jour baisse.
+      const { x: px, y: py } = this.state.player;
+      (night < .08 ? [] : this.scenery || []).filter(({ kind }) => SCENERY_LIGHTS[kind]).sort((a, b) => Math.hypot(a.x - px, a.y - py) - Math.hypot(b.x - px, b.y - py)).slice(0, clamp(24 - lights.length, 0, 8)).forEach((prop) => {
+        const [color, radius] = SCENERY_LIGHTS[prop.kind]; add(prop.x, prop.y - 12, radius, color, .1 + night * 1.05, 26);
+      });
+      return lights;
+    }
+
+    collectDrops(map, rain) {
+      const drops = [];
+      const { player } = this.state;
+      const previous = this.lastWake || player;
+      const travelled = Math.hypot(player.x - previous.x, player.y - previous.y);
+      if (travelled > 5) {
+        this.lastWake = { x: player.x, y: player.y };
+        if (travelled < 60) {
+          const depth = sampleWater(this.terrain, player.x, player.y + 14);
+          if (depth > .05) {
+            drops.push([player.x, player.y + 15, -.34]);
+            this.audio.weather.splash(this.audio.presentation.weather / 100);
+          }
+          const partner = this.partnerTrail[Math.min(11, this.partnerTrail.length - 1)];
+          if (partner) drops.push([partner.x, partner.y + 14, -.26]);
+        }
+      } else if (!this.lastWake) this.lastWake = { x: player.x, y: player.y };
+      for (const patrol of this.getPatrols(map)) {
+        if (!this.isPatrolActive(patrol.id) || !chance(.12)) continue;
+        const position = this.getPatrolPosition(patrol);
+        drops.push([position.x, position.y + 16, -.2]);
+      }
+      for (let count = rain * 9; count > 0 && drops.length < 22; count -= 1) if (chance(count)) drops.push([rand(0, W), rand(78, H), -.16]);
+      return drops;
+    }
+
+    prepareSurface(target, camera = false) {
+      target.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      target.ctx.clearRect(0, 0, target.canvas.width, target.canvas.height);
+      target.ctx.setTransform(target.canvas.width / W, 0, 0, target.canvas.height / H, 0, 0);
+      if (camera) this.applyCamera(target.ctx);
+    }
+
+    renderAdvanced(shakeX, shakeY) {
+      const { gpu } = this;
+      gpu.resize(Math.max(this.gpuCanvas.clientWidth, this.gpuCanvas.clientHeight * W / H), this.gpuCanvas.clientHeight, window.devicePixelRatio || 1);
+      const settings = this.getAccessibilitySettings();
+      const inWorld = Boolean(this.state) && ['world', 'ending', 'cycle-select'].includes(this.mode);
+      this.prepareSurface(gpu.sprites, inWorld);
+      this.prepareSurface(gpu.mirror, inWorld);
+      const inBattle = Boolean(this.state && this.battle) && this.mode === 'battle';
+      const map = inWorld || inBattle ? MAPS[this.state.map] || MAPS.city : MAPS.city;
+      // Titre : crépuscule fixe, quelle que soit la dernière partie.
+      const minutes = inWorld || inBattle ? this.state.timeMinutes : 1105;
+      const weather = inWorld || inBattle ? this.getWeather() : getWeather('city', 0);
+      const frame = {
+        time: this.elapsed, dt: settings.reducedMotion ? 0 : this.renderDelta || 0, wind: this.wind, lightning: this.lightning,
+        theme: map.theme, accent: map.accent, shake: [shakeX, shakeY], highContrast: settings.highContrast,
+        atmosphere: deriveAtmosphere(map.theme, getSun(minutes), weather, settings), lights: [], drops: [], view: 'vista',
+        camera: inWorld ? this.camera : null,
+      };
+      ctx = gpu.sprites.ctx;
+      try {
+        if (inWorld) {
+          this.prepareTerrain(map);
+          this.applyGust(frame.atmosphere);
+          uiCtx.save(); this.applyCamera(uiCtx);
+          this.renderWorldEntities(map);
+          uiCtx.restore();
+          frame.view = 'world';
+          frame.lights = this.collectLights(map);
+          frame.drops = frame.dt ? this.collectDrops(map, frame.atmosphere.rain) : [];
+          this.renderWorldOverlay(map);
+        } else if (inBattle) {
+          this.renderBattleActors();
+          frame.stage = [480, 344, 390, 98];
+          const form = FORMS[this.state.partner.formId] || FORMS.mote_feral;
+          frame.burst = [600, 270, Math.max(0, this.battle.skillBurst) * (settings.reducedMotion ? .3 : 1.6)];
+          frame.burstColor = form.color;
+        } else {
+          frame.stage = [716, 386, 150, 34];
+          this.renderTitleGuardian();
+        }
+        this.renderParticles();
+      } finally {
+        ctx = uiCtx;
+      }
+      gpu.render(frame);
+    }
+
+    renderTitleGuardian() {
+      const draw = () => drawCreature(ctx, 716, 318, 1.7, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
+      this.drawMirrored(424, draw);
+      draw();
+    }
+
+    /** Reflet : la créature est redessinée renversée autour du point où elle touche l'eau. */
+    drawMirrored(foot, draw) {
+      const previous = ctx;
+      ctx = this.gpu.mirror.ctx;
+      this.mirrorPass = true;
+      ctx.save();
+      ctx.translate(0, foot * 2);
+      ctx.scale(1, -1);
+      draw();
+      ctx.restore();
+      this.mirrorPass = false;
+      ctx = previous;
+    }
+
     render() {
+      if (this.gpu?.lost) {
+        this.releaseRenderer();
+        this.toast('Le rendu avancé s’est interrompu : passage en image classique, partie intacte.', 5000);
+      }
+      const viewWidth = DOM.canvas.clientWidth || W;
+      const viewHeight = DOM.canvas.clientHeight || H;
+      const pixels = clamp(Math.max(viewWidth / W, viewHeight / H) * (window.devicePixelRatio || 1), 1, 2);
+      // Portrait : cadrage mobile centré sur le joueur (voir object-position dans styles.css).
+      const visible = Math.min(W, H * viewWidth / viewHeight);
+      const focus = this.mode === 'title' || !this.state ? W / 2 : this.state.player.x;
+      const viewX = visible < W - 1 ? Math.round(clamp((focus - visible / 2) / (W - visible), 0, 1) * 1000) / 10 : 50;
+      if (viewX !== this.viewX) { this.viewX = viewX; DOM.canvas.parentElement?.style.setProperty('--view-x', `${viewX}%`); }
+      const width = Math.round(W * pixels);
+      if (DOM.canvas.width !== width) { DOM.canvas.width = width; DOM.canvas.height = Math.round(H * pixels); }
+      uiCtx.setTransform(width / W, 0, 0, width / W, 0, 0);
+      if (this.gpu) uiCtx.clearRect(0, 0, W, H);
+      this.viewWindow = { x: (W - visible) * viewX / 100, w: visible };
+      this.updateCamera(visible);
       ctx.save();
       const motionScale = this.getAccessibilitySettings().reducedMotion ? 0 : 1;
       const shakeX = this.shake > 0 ? rand(-6, 6) * this.shake * motionScale : 0;
       const shakeY = this.shake > 0 ? rand(-4, 4) * this.shake * motionScale : 0;
       ctx.translate(shakeX, shakeY);
 
-      if (this.state && (this.mode === 'world' || this.mode === 'battle' || this.mode === 'ending')) {
+      if (this.gpu) {
+        try {
+          this.renderAdvanced(shakeX, shakeY);
+        } catch (error) {
+          console.error('Rendu avancé interrompu, retour au rendu 2D.', error);
+          this.releaseRenderer();
+        }
+      } else if (this.state && (this.mode === 'world' || this.mode === 'battle' || this.mode === 'ending')) {
         if (this.mode === 'battle' && this.battle) this.renderBattle();
         else this.renderWorld();
       } else {
         this.renderTitleBackdrop();
       }
-      this.renderParticles();
+      if (!this.gpu && this.mode !== 'world' && this.mode !== 'ending') this.renderParticles();
       ctx.restore();
 
+      if (this.mode === 'ending' && this.state) {
+        const form = FORMS[this.state.partner.formId]; const neighbours = this.state.recruited.map((id) => RESIDENTS[id]).filter(Boolean);
+        drawEpilogue(DOM.endingView.getContext('2d'), getCityPath(getDistrictBalance(this.state)), form, neighbours, motionScale ? this.elapsed : 0);
+      }
+      if (this.evolution) drawEvolution(uiCtx, this.evolution, this.viewWindow.x + this.viewWindow.w / 2, this.getAccessibilitySettings().reducedMotion);
       if (this.flash > 0) {
         ctx.fillStyle = `rgba(225,245,255,${this.flash * .55})`;
         ctx.fillRect(0, 0, W, H);
@@ -4650,6 +5805,27 @@ import {
         ctx.fillStyle = hexToRgba(this.fadeColor || '#050711', clamp(this.fade, 0, 1));
         ctx.fillRect(0, 0, W, H);
       }
+    }
+
+    /** Plan large à l'arrivée, puis cadrage rapproché qui devance légèrement la course. */
+    updateCamera(visible) {
+      if (!this.state || !['world', 'ending', 'cycle-select'].includes(this.mode)) return;
+      const { player } = this.state; const reducedMotion = this.getAccessibilitySettings().reducedMotion;
+      const dt = this.renderDelta || 1 / 60;
+      const close = visible < W * .75 ? 1 : 1.5;
+      const intro = reducedMotion || !this.arrival ? 1 : clamp((this.arrival.time - .9) / 1.5, 0, 1);
+      const zoom = lerp(1, close, smooth01(intro));
+      const ahead = { left: [-34, 0], right: [34, 0], up: [0, -24], down: [0, 24] }[player.facing] || [0, 0];
+      const x = player.x + ahead[0] * this.walk; const y = player.y + ahead[1] * this.walk - 14;
+      const previous = this.camera;
+      const ease = reducedMotion || !previous ? 1 : 1 - Math.exp(-dt * 5.5);
+      const focusX = previous ? lerp(previous.focusX, x, ease) : x; const focusY = previous ? lerp(previous.focusY, y, ease) : y;
+      this.camera = { focusX, focusY, zoom, x: clamp(focusX - W / zoom / 2, 0, W - W / zoom), y: clamp(focusY - H / zoom / 2, 0, H - H / zoom) };
+    }
+
+    applyCamera(target) {
+      const { x, y, zoom } = this.camera;
+      target.scale(zoom, zoom); target.translate(-x, -y);
     }
 
     renderTitleBackdrop() {
@@ -4670,26 +5846,50 @@ import {
         ctx.fillStyle = `rgba(175,224,255,${.08 + particle.z * .12})`;
         ctx.fillRect(x, y, Math.max(1, particle.z * 2), Math.max(1, particle.z * 2));
       }
-      drawMonster(ctx, W / 2, H / 2 + 18, 1.45, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
+      drawCreature(ctx, W / 2, H / 2 + 18, 1.45, 'sovereign', '#8de7ff', 1, 3, this.elapsed, { mark: true });
     }
 
     renderWorld() {
       const map = MAPS[this.state.map] || MAPS.city;
+      ctx.save();
+      this.applyCamera(ctx);
       this.renderMapBackground(map);
       this.renderMapGeometry(map);
+      this.renderWorldEntities(map);
+      this.renderParticles();
+      this.renderAmbientParticles(map);
+      this.renderDayNight(map);
+      ctx.restore();
+      this.renderWorldOverlay(map);
+    }
 
+    renderWorldEntities(map) {
       const drawables = [];
+      if (this.gpu) this.addOccluders(map, drawables);
+      const moving = this.getAccessibilitySettings().reducedMotion ? 0 : .8;
+      this.drawMechanics(map, drawables);
+      this.addScenery(map, drawables);
+      for (const spot of this.getForage()) drawables.push({ y: spot.y, foot: null, draw: () => drawForage(ctx, spot, this.elapsed) });
+      if (FISHING_SPOTS[map.id]) drawables.push({ y: FISHING_SPOTS[map.id].y - 18, foot: null, draw: () => drawShore(ctx, FISHING_SPOTS[map.id], this.elapsed) });
       if (map.id === 'city') {
-        drawables.push({ y: 20, draw: () => this.drawCityProjectEffects() });
-        drawables.push({ y: 300, draw: () => this.drawCore() });
-        for (const portal of this.getCityPortals()) drawables.push({ y: portal.y, draw: () => this.drawPortal(portal.x, portal.y, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', portal.unlocked, portal.target) });
-        for (const residentId of this.state.recruited) {
+        drawables.push({ y: 20, foot: null, draw: () => this.drawCityProjectEffects() });
+        drawables.push({ y: 300, foot: 318, draw: () => this.drawCore() });
+        for (const portal of this.getCityPortals()) drawables.push({ y: portal.y, foot: portal.y + 44, draw: () => this.drawPortal(portal.x, portal.y, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', portal.unlocked, portal.target) });
+        const routine = this.getRoutine(); this.updateWalkers(0);
+        this.drawCityEvent(drawables);
+        this.state.recruited.forEach((residentId) => {
           const resident = RESIDENTS[residentId];
           const building = resident && BUILDINGS[resident.building];
-          if (!resident || !building) continue;
-          drawables.push({ y: building.y + building.h, draw: () => this.drawBuilding(building, resident) });
-          drawables.push({ y: building.y + building.h + 24, draw: () => drawMonster(ctx, building.x + building.w / 2, building.y + building.h + 23, .43, resident.style, resident.color, 1, 1, this.elapsed) });
-        }
+          if (!resident || !building) return;
+          drawables.push({ y: building.y + building.h, foot: null, draw: () => this.drawBuilding(building, resident) });
+          const walker = this.walkers[residentId]; const { act, spot, partner } = routine[residentId]; const settled = !walker.route.length;
+          if (act === 'sleep' && settled) { drawables.push({ y: walker.y, foot: null, draw: () => drawSnooze(uiCtx, walker.x, walker.y + 12, this.elapsed) }); return; }
+          const facing = settled && partner ? Math.sign(routine[partner].spot.x - spot.x) : walker.facing;
+          drawables.push({ y: walker.y, draw: () => {
+            drawCreature(ctx, walker.x, walker.y, .43, resident.style, resident.color, facing, 1, this.elapsed, { walk: walker.walk });
+            if (settled && partner && !this.mirrorPass && Math.floor(this.elapsed / 2.4) % 2 === Number(residentId < partner)) this.drawChatter(walker.x, walker.y - 30, isFriendship(getFriendshipId(residentId, partner), this.state));
+          } });
+        });
       } else {
         if (map.exit) this.drawExit(map.exit, map.accent);
         if (map.region && map.role === 'entry') this.drawExit({ x: 430, y: 503, w: 100, h: 30 }, map.accent);
@@ -4721,7 +5921,7 @@ import {
             drawables.push({
               y: map.guardian.y,
               draw: () => {
-                drawMonster(ctx, map.guardian.x, map.guardian.y, .88, map.guardian.style, map.guardian.color, -1, 3, this.elapsed, { mark: true });
+                drawCreature(ctx, map.guardian.x, map.guardian.y, .88, map.guardian.style, map.guardian.color, -1, 3, this.elapsed, { mark: true });
                 this.drawEntityLabel(map.guardian.x, map.guardian.y - 68, map.guardian.name, 'GARDIEN DE L’ÉCLAT');
               },
             });
@@ -4735,22 +5935,31 @@ import {
           drawables.push({
             y: resident.y,
             draw: () => {
-              drawMonster(ctx, resident.x, resident.y, .66, resident.style, resident.color, Math.sin(this.elapsed + resident.x) > 0 ? 1 : -1, 2, this.elapsed, { mark: true });
+              drawCreature(ctx, resident.x, resident.y, .66, resident.style, resident.color, Math.sin(this.elapsed + resident.x) > 0 ? 1 : -1, 2, this.elapsed, { mark: true });
               this.drawEntityLabel(resident.x, resident.y - 52, resident.name, resident.title);
               if (this.state.flags.trackedResident === resident.id) this.drawTrackedMarker(resident.x, resident.y - 78);
             },
           });
         }
-        for (const patrol of map.patrols || []) {
+        for (const patrol of this.getPatrols(map)) {
           if (!this.isPatrolActive(patrol.id)) continue;
           const position = this.getPatrolPosition(patrol);
-          drawables.push({ y: position.y, draw: () => drawMonster(ctx, position.x, position.y, .54, patrol.style, patrol.color, Math.cos(this.elapsed + position.y) > 0 ? 1 : -1, 1, this.elapsed) });
+          const { player } = this.state; const alert = Math.hypot(player.x - position.x, player.y - position.y) < 92;
+          const facing = alert ? Math.sign(player.x - position.x) || 1 : position.facing;
+          drawables.push({
+            y: position.y,
+            draw: () => {
+              drawShadow(ctx, position.x, position.y + 17, 19, 5.5, .34);
+              drawCreature(ctx, position.x, position.y, .56, patrol.style, patrol.color, facing, patrol.level > 5 ? 2 : 1, this.elapsed, { walk: moving });
+              this.drawPatrolLabel(position, patrol, alert);
+            },
+          });
         }
         if (map.boss && !this.state.finalBossDefeated) {
           drawables.push({
             y: map.boss.y,
             draw: () => {
-              drawMonster(ctx, map.boss.x, map.boss.y, .92, map.boss.style, map.boss.color, 1, 3, this.elapsed, { mark: true });
+              drawCreature(ctx, map.boss.x, map.boss.y, 1.05, map.boss.style, map.boss.color, 1, 3, this.elapsed, { mark: true, pale: true });
               this.drawEntityLabel(map.boss.x, map.boss.y - 72, map.boss.name, 'SOURCE DU GRAND SILENCE');
             },
           });
@@ -4760,11 +5969,156 @@ import {
       const trailPoint = this.partnerTrail[Math.min(11, this.partnerTrail.length - 1)] || this.state.player;
       drawables.push({ y: trailPoint.y, draw: () => this.drawPartnerWorld(trailPoint.x, trailPoint.y) });
       drawables.push({ y: this.state.player.y, draw: () => this.drawPlayer(this.state.player.x, this.state.player.y) });
-      drawables.sort((a, b) => a.y - b.y).forEach((entry) => entry.draw());
+      drawables.sort((a, b) => a.y - b.y).forEach((entry) => {
+        entry.draw();
+        if (this.gpu && entry.foot !== null) this.drawMirrored(entry.foot ?? entry.y + 16, entry.draw);
+      });
+    }
 
-      this.renderAmbientParticles(map);
-      this.renderDayNight(map);
+    addScenery(map, drawables) {
+      if (this.sceneryKey !== map.id) {
+        this.sceneryKey = map.id;
+        const buildings = map.id === 'city' ? [...Object.values(BUILDINGS), { x: 420, y: 215, w: 120, h: 120 }] : [];
+        this.scenery = buildScenery(map, { obstacles: [...(map.obstacles || []), ...buildings], clear: this.getClearPoints(map), waterAt: (x, y) => sampleWater(this.terrain, x, y) });
+      }
+      const { player } = this.state; const night = 1 - getSun(this.state.timeMinutes).daylight;
+      const still = this.getAccessibilitySettings().reducedMotion;
+      const { camera, viewWindow } = this; const left = Math.max(camera.x, viewWindow.x) - 40; const right = Math.min(camera.x + W / camera.zoom, viewWindow.x + viewWindow.w) + 40;
+      for (const prop of this.scenery) {
+        if (prop.x < left || prop.x > right || prop.y < camera.y - 20 || prop.y > camera.y + H / camera.zoom + 60) continue;
+        const near = Math.hypot(prop.x - player.x, prop.y - player.y - 14);
+        const push = near < 24 ? (1 - near / 24) * 9 * (Math.sign(prop.x - player.x) || 1) : 0;
+        const bend = still ? push : Math.sin(this.elapsed * 1.7 + prop.x * .025 + prop.seed * 2) * 1.8 + push + (this.gustPower || 0) * 7;
+        drawables.push({ y: prop.y - 16, foot: null, draw: () => paintProp(ctx, prop, map.accent, still ? 0 : this.elapsed, bend, night) });
+      }
+    }
+
+    /** Pendant une rafale, la poussière et les nuages accélèrent réellement. */
+    applyGust(atmosphere) {
+      const mechanic = SECTOR_MECHANICS[this.state.map];
+      const power = mechanic?.type === 'gust' ? getCycle(this.terrainClock, GUST).power : 0;
+      this.gustPower = power * (mechanic?.direction || 0);
+      if (power) atmosphere.dust = Math.max(atmosphere.dust, power * .5);
+    }
+
+    drawMechanics(map, drawables) {
+      const mechanic = SECTOR_MECHANICS[map.id];
+      if (!mechanic) return;
+      const still = this.getAccessibilitySettings().reducedMotion; const t = still ? 0 : this.elapsed;
+      const ground = (x, y, draw) => drawables.push({ y: -1000 + y, foot: null, draw: () => { ctx.save(); ctx.translate(x, y); draw(); ctx.restore(); } });
+      if (mechanic.type === 'gust') {
+        const cycle = getCycle(this.terrainClock, GUST);
+        if (cycle.phase === 'rest' || still) return;
+        const strength = cycle.phase === 'warning' ? cycle.amount * .35 : cycle.power;
+        drawables.push({ y: 2000, foot: null, draw: () => {
+          ctx.save(); ctx.lineCap = 'round';
+          for (let index = 0; index < 26; index += 1) {
+            const speed = 420 + (index * 53) % 240; const y = 84 + (index * 97) % 440; const span = 60 + (index * 31) % 90;
+            const x = ((index * 211 + t * speed) % (W + 300)) - 150; const px = mechanic.direction > 0 ? x : W - x;
+            ctx.strokeStyle = `rgba(255,226,188,${strength * (.18 + (index % 4) * .07)})`; ctx.lineWidth = 1 + index % 3 * .7;
+            ctx.beginPath(); ctx.moveTo(px, y); ctx.bezierCurveTo(px + span * .3, y - 7, px + span * .7, y + 6, px + span, y - 2); ctx.stroke();
+          }
+          ctx.restore();
+        } });
+      } else if (mechanic.type === 'pads') {
+        for (const pad of mechanic.pads) ground(pad.x, pad.y + 12, () => {
+          const pulse = .5 + .5 * Math.sin(t * 3 + pad.x);
+          ctx.scale(1, .55); ctx.fillStyle = 'rgba(8,24,20,.5)'; ctx.beginPath(); ctx.arc(0, 2, 29, 0, TAU); ctx.fill();
+          for (let ring = 0; ring < 2; ring += 1) for (let index = 0; index < 8; index += 1) {
+            const a = index * TAU / 8 + ring * .39; const length = (ring ? 17 : 28) + pulse * 2;
+            const fill = ctx.createRadialGradient(0, 0, 3, 0, 0, length); fill.addColorStop(0, '#f2ffd0'); fill.addColorStop(.5, ring ? '#9be27c' : '#4f9f62'); fill.addColorStop(1, ring ? '#d797ff' : '#245a48');
+            ctx.fillStyle = fill; ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(Math.cos(a - .42) * length * .8, Math.sin(a - .42) * length * .8, Math.cos(a) * length, Math.sin(a) * length); ctx.quadraticCurveTo(Math.cos(a + .42) * length * .8, Math.sin(a + .42) * length * .8, 0, 0); ctx.fill();
+          }
+          // Chevrons : la direction du saut se lit avant de marcher sur la corolle.
+          const angle = Math.atan2(pad.to.y - pad.y, pad.to.x - pad.x); ctx.scale(1, 1 / .55); ctx.rotate(angle); ctx.strokeStyle = `rgba(226,255,190,${.55 + pulse * .4})`; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+          for (let index = 0; index < 3; index += 1) { const x = 32 + index * 9 + pulse * 3; ctx.beginPath(); ctx.moveTo(x - 4, -5); ctx.lineTo(x, 0); ctx.lineTo(x - 4, 5); ctx.stroke(); }
+        });
+      } else if (mechanic.type === 'vents') {
+        mechanic.points.forEach((point, index) => {
+          const cycle = getVentCycle(this.terrainClock, index);
+          ground(point.x, point.y + 10, () => {
+            ctx.scale(1, .58); const rim = ctx.createLinearGradient(0, -22, 0, 22); rim.addColorStop(0, '#7c879b'); rim.addColorStop(1, '#252b3a'); ctx.fillStyle = rim; ctx.beginPath(); ctx.arc(0, 0, 25, 0, TAU); ctx.fill();
+            ctx.fillStyle = '#0b0d15'; ctx.beginPath(); ctx.arc(0, 0, 20, 0, TAU); ctx.fill();
+            const heat = cycle.phase === 'warning' ? cycle.amount : cycle.phase === 'active' ? 1 : .08; ctx.fillStyle = `rgba(255,140,60,${heat * .75})`; ctx.fill();
+            ctx.strokeStyle = '#4d576c'; ctx.lineWidth = 3; for (let bar = -2; bar < 3; bar += 1) { const half = Math.sqrt(400 - (bar * 7) ** 2); ctx.beginPath(); ctx.moveTo(bar * 7, -half); ctx.lineTo(bar * 7, half); ctx.stroke(); }
+            if (cycle.phase !== 'rest') { ctx.strokeStyle = `rgba(255,214,120,${.35 + heat * .6})`; ctx.lineWidth = 2.5; ctx.setLineDash([7, 5]); ctx.beginPath(); ctx.arc(0, 0, VENT.radius + 4, 0, TAU); ctx.stroke(); ctx.setLineDash([]); }
+          });
+          if (cycle.phase === 'rest') return;
+          drawables.push({ y: point.y + 12, foot: null, draw: () => {
+            const amount = cycle.phase === 'active' ? cycle.power : cycle.amount * .22;
+            for (let puff = 0; puff < 9; puff += 1) {
+              const k = (puff / 9 + t * 1.5) % 1; const radius = 5 + k * 17 * amount; const x = point.x + Math.sin(puff * 4.1 + t * 5) * k * 9; const y = point.y + 8 - k * 86 * amount;
+              const steam = ctx.createRadialGradient(x, y, 0, x, y, radius); steam.addColorStop(0, `rgba(255,246,232,${.42 * (1 - k)})`); steam.addColorStop(1, 'rgba(255,214,170,0)'); ctx.fillStyle = steam; ctx.beginPath(); ctx.arc(x, y, radius, 0, TAU); ctx.fill();
+            }
+          } });
+        });
+      } else if (mechanic.type === 'lanterns') {
+        mechanic.points.forEach((point, index) => {
+          const lit = this.litLanterns.has(index);
+          drawables.push({ y: point.y, draw: () => {
+            ctx.save(); ctx.translate(point.x, point.y + 14); drawShadow(ctx, 0, 0, 13, 4, .34);
+            const stone = ctx.createLinearGradient(0, -36, 0, 0); stone.addColorStop(0, '#dfe5f4'); stone.addColorStop(1, '#4a5269'); ctx.fillStyle = stone;
+            ctx.fillRect(-9, -5, 18, 5); ctx.fillRect(-3.5, -18, 7, 14); ctx.fillRect(-8, -21, 16, 4); ctx.beginPath(); ctx.moveTo(-12, -33); ctx.quadraticCurveTo(0, -46, 12, -33); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = lit ? '#ffd58a' : '#141a2a'; ctx.fillRect(-6, -33, 12, 12);
+            if (lit) { ctx.fillStyle = '#ff9d3c'; ctx.beginPath(); ctx.ellipse(0, -26, 2.6, 5 + Math.sin(t * 9 + index) * .9, 0, 0, TAU); ctx.fill(); }
+            ctx.fillStyle = '#3d4459'; ctx.fillRect(-7.5, -33, 1.8, 12); ctx.fillRect(5.7, -33, 1.8, 12); ctx.restore();
+          } });
+        });
+      }
+      if (this.isSecretVisible(map.id)) {
+        const secret = SECTOR_SECRETS[map.id];
+        drawables.push({ y: secret.y, draw: () => {
+          ctx.save(); ctx.translate(secret.x, secret.y);
+          const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, 24); halo.addColorStop(0, hexToRgba(map.accent, .6)); halo.addColorStop(1, hexToRgba(map.accent, 0)); ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(0, 0, 24, 0, TAU); ctx.fill();
+          for (let index = 0; index < 3; index += 1) { ctx.strokeStyle = hexToRgba('#ffffff', .75 - index * .2); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(0, Math.sin(t * 2) * 2, 5 + index * 4.4, t * (1.2 - index * .5), t * (1.2 - index * .5) + 4.3); ctx.stroke(); }
+          ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(0, Math.sin(t * 2) * 2, 2.8, 0, TAU); ctx.fill(); ctx.restore();
+        } });
+      }
+    }
+
+    drawPatrolLabel(position, patrol, alert) {
+      if (this.mirrorPass || !alert) return;
+      const y = position.y - 40;
+      uiCtx.save(); uiCtx.textAlign = 'center'; uiCtx.font = '800 7px system-ui';
+      const text = `NIV. ${patrol.level}`; uiCtx.fillStyle = 'rgba(5,8,16,.82)'; roundRect(uiCtx, position.x - 18, y - 8, 36, 12, 6); uiCtx.fill();
+      uiCtx.fillStyle = '#ffd0a8'; uiCtx.fillText(text, position.x, y + .6);
+      uiCtx.fillStyle = '#ffc975'; uiCtx.font = '900 13px system-ui'; uiCtx.fillText('!', position.x, y - 11); uiCtx.restore();
+    }
+
+    renderWorldOverlay(map) {
+      if (this.mode !== 'world') return;
       if (map.region) this.renderSectorProgress(map);
+      if (this.arrival) this.renderArrival();
+    }
+
+    /** Carton d'arrivée : le lieu, sa position dans l'expédition et son ambiance. */
+    renderArrival() {
+      const { arrival } = this; arrival.time += this.renderDelta || 1 / 60;
+      if (arrival.time > 4.4) { if (arrival.time > 5) this.arrival = null; return; }
+      const alpha = Math.min(1, arrival.time / .5, (4.4 - arrival.time) / .8); const { x, w } = this.viewWindow; const cx = x + w / 2;
+      uiCtx.save(); uiCtx.globalAlpha = alpha; uiCtx.textAlign = 'center';
+      const band = uiCtx.createLinearGradient(x, 0, x + w, 0); band.addColorStop(0, 'rgba(4,7,15,0)'); band.addColorStop(.5, 'rgba(4,7,15,.72)'); band.addColorStop(1, 'rgba(4,7,15,0)');
+      uiCtx.fillStyle = band; uiCtx.fillRect(x, 168, w, 78);
+      uiCtx.fillStyle = MAPS[this.state.map].accent || '#8de7ff'; uiCtx.font = `700 ${w < 500 ? 8 : 9}px system-ui`; uiCtx.fillText(arrival.subtitle.toUpperCase(), cx, 187);
+      const size = Math.min(26, w / Math.max(9, arrival.title.length) * 1.35); uiCtx.fillStyle = '#ffffff'; uiCtx.font = `800 ${size}px system-ui`; uiCtx.fillText(arrival.title, cx, 214);
+      if (arrival.line && w > 500) { uiCtx.fillStyle = '#cbd6e6'; uiCtx.font = 'italic 500 11px system-ui'; uiCtx.fillText(arrival.line, cx, 234); }
+      uiCtx.restore();
+    }
+
+    /** Efface la partie des créatures située derrière un volume plus haut qu'elles. */
+    addOccluders(map, drawables) {
+      const hide = (x, y, w, h, lift) => drawables.push({
+        y: y + h * .5, foot: null,
+        draw: () => {
+          ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = .82;
+          roundRect(ctx, x + 2, y - lift + 3, w - 4, h + lift - 5, 8); ctx.fill(); ctx.restore();
+        },
+      });
+      for (const obstacle of map.obstacles || []) {
+        const lift = structureLift(obstacle.kind) * 26;
+        if (lift > 12) hide(obstacle.x, obstacle.y, obstacle.w, obstacle.h, lift);
+      }
+      if (map.id === 'city') for (const site of this.getBuildingSites()) if (site.built) hide(site.x, site.y, site.w, site.h, 20);
     }
 
     getBackgroundGradient(key) {
@@ -5221,8 +6575,51 @@ import {
       this.drawEntityLabel(x, y - 78, 'CŒUR DE NOX ARCA', `ÉCHO ${score} · RANG ${rank}`);
     }
 
+    drawChatter(x, y, friends) {
+      uiCtx.save(); uiCtx.fillStyle = 'rgba(240,248,255,.94)'; uiCtx.beginPath(); uiCtx.ellipse(x, y, 12, 7.5, 0, 0, TAU); uiCtx.fill();
+      uiCtx.beginPath(); uiCtx.moveTo(x - 4, y + 6); uiCtx.lineTo(x, y + 12); uiCtx.lineTo(x + 4, y + 6); uiCtx.fill(); uiCtx.fillStyle = '#28344f';
+      if (friends) { uiCtx.fillStyle = '#e0567f'; uiCtx.beginPath(); uiCtx.moveTo(x, y + 5); uiCtx.bezierCurveTo(x - 9, y - 1, x - 4, y - 7, x, y - 2); uiCtx.bezierCurveTo(x + 4, y - 7, x + 9, y - 1, x, y + 5); uiCtx.fill(); }
+      else for (let i = -1; i <= 1; i += 1) { uiCtx.beginPath(); uiCtx.arc(x + i * 5, y + Math.sin(this.elapsed * 7 + i) * 1.4, 1.7, 0, TAU); uiCtx.fill(); }
+      uiCtx.restore();
+    }
+
+    drawCityEvent(drawables) {
+      const event = getCityEvent(this.state);
+      if (!event?.live) return;
+      const { x, y } = EVENT_SPOT; const t = this.elapsed; const prop = (name, px, py, color) => drawables.push({ y: py, foot: py, draw: () => drawProp(ctx, name, px, py, color, t) });
+      const label = () => { if (event.open) this.drawEntityLabel(x, y - 46, event.name, `Jusqu’à ${event.to} h`); };
+      if (event.id === 'alerte') {
+        if (event.done) return;
+        prop('bell', x - 46, y + 10, event.color);
+        drawables.push({ y, draw: () => {
+          for (let i = 0; i < 3; i += 1) { const k = (t * .35 + i / 3) % 1; ctx.strokeStyle = hexToRgba(event.color, .5 * (1 - k)); ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y + 18, 20 + k * 70, 7 + k * 24, 0, 0, TAU); ctx.stroke(); }
+          drawCreature(ctx, x, y, .72, event.foe.style, event.foe.color, -1, 2, t, { mark: true }); label();
+        } });
+        return;
+      }
+      if (event.id === 'marche') { prop('stall', x - 44, y + 4, '#ff9a72'); prop('stall', x + 44, y + 4, '#8dffd2'); prop('crates', x, y + 14, event.color); } else { prop('brazier', x, y + 8, event.color); prop('bench', x - 48, y + 10, event.color); prop('bench', x + 48, y + 10, event.color); }
+      drawables.push({ y: 560, foot: null, draw: () => {
+        if (this.mirrorPass) return;
+        const tones = event.id === 'fete' ? ['#ffc27a', '#ff93c5', '#fff1cf'] : ['#8dffd2', '#fff1cf', '#ff9a72'];
+        for (const [ax, ay, bx, by] of [[272, 150, 420, 236], [540, 236, 715, 128], [255, 306, 330, 400], [635, 400, 730, 306]]) {
+          uiCtx.strokeStyle = 'rgba(20,24,40,.75)'; uiCtx.lineWidth = 1.4; uiCtx.beginPath(); uiCtx.moveTo(ax, ay); uiCtx.quadraticCurveTo((ax + bx) / 2, (ay + by) / 2 + 34, bx, by); uiCtx.stroke();
+          for (let i = 1; i < 6; i += 1) {
+            const k = i / 6; const px = lerp(ax, bx, k); const py = lerp(ay, by, k) + 68 * k * (1 - k) + 6 + Math.sin(t * 1.6 + i) * .8; uiCtx.fillStyle = tones[i % 3];
+            if (event.id === 'fete') { uiCtx.save(); uiCtx.shadowColor = tones[i % 3]; uiCtx.shadowBlur = 12; uiCtx.beginPath(); uiCtx.ellipse(px, py, 4.6, 6, 0, 0, TAU); uiCtx.fill(); uiCtx.restore(); } else { uiCtx.beginPath(); uiCtx.moveTo(px - 5, py - 6); uiCtx.lineTo(px + 5, py - 6); uiCtx.lineTo(px, py + 5); uiCtx.fill(); }
+          }
+        }
+        label();
+      } });
+    }
+
     drawBuilding(building, resident) {
       const { x, y, w, h, color } = building;
+      if (this.gpu) {
+        // Le volume appartient au relief ; seule l'enseigne reste dessinée.
+        this.drawEntityLabel(x + w / 2, y + h - 8, `${building.icon} ${building.label}`);
+        this.drawChronicleSeal(building, resident); this.drawPromise(building, resident);
+        return;
+      }
       drawShadow(ctx, x + w / 2, y + h + 8, w * .48, 10, .34);
       ctx.save();
       const g = ctx.createLinearGradient(x, y, x, y + h);
@@ -5235,6 +6632,20 @@ import {
       ctx.fillStyle = color; ctx.font = '900 22px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(building.icon, x + w / 2, y + h / 2 - 4);
       ctx.fillStyle = '#edf6ff'; ctx.font = '800 9px system-ui'; ctx.fillText(building.label, x + w / 2, y + h - 10);
       ctx.restore();
+      this.drawChronicleSeal(building, resident); this.drawPromise(building, resident);
+    }
+
+    /** Quartier choisi, lanterne d'une promesse tenue, et bulle quand l'habitant attend le joueur. */
+    drawPromise(building, resident) {
+      const { x, y, w, h } = building; const first = getQuestStatus(resident.id, this.state).status; const { status, side } = getWishStatus(resident.id, this.state);
+      const time = this.getAccessibilitySettings().reducedMotion ? 0 : this.elapsed;
+      if (side) drawDistrict(ctx, building, side, DISTRICT_WISHES[resident.id][side].prop, time);
+      if (first === 'done') drawPromiseLantern(ctx, x + 7, y + h + 6, time);
+      const waiting = [first, status].find((value) => value === 'ready' || value === 'available');
+      if (waiting && !this.mirrorPass) drawRequest(uiCtx, x + w / 2, y - 12, waiting === 'ready', time);
+    }
+
+    drawChronicleSeal({ x, y, w, color }, resident) {
       const chronicle = getChronicleByService(resident.service);
       const completed = chronicle && getChronicleStatus(chronicle, this.state)?.status === 'complete';
       if (completed) {
@@ -5278,12 +6689,21 @@ import {
     }
 
     drawExit(exit, color) {
-      ctx.save();
-      const x = exit.x + exit.w / 2; const y = exit.y + exit.h / 2;
-      ctx.fillStyle = 'rgba(4,7,12,.78)'; ctx.strokeStyle = hexToRgba(color, .45);
-      roundRect(ctx, exit.x, exit.y, exit.w, exit.h, 8); ctx.fill(); ctx.stroke();
-      ctx.strokeStyle = color; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(x - 22, y); ctx.lineTo(x + 15, y); ctx.moveTo(x + 7, y - 8); ctx.lineTo(x + 16, y); ctx.lineTo(x + 7, y + 8); ctx.stroke();
+      this.drawPassage(exit.x + exit.w / 2, exit.y + exit.h / 2, 'down', color, 1);
+    }
+
+    /** Seuil de lumière : voile montant et chevrons qui filent vers la sortie. */
+    drawPassage(x, y, facing, color, power) {
+      if (this.mirrorPass) return;
+      const t = this.elapsed; const outward = { up: -Math.PI / 2, down: Math.PI / 2, left: Math.PI, right: 0 }[facing] ?? -Math.PI / 2;
+      ctx.save(); ctx.translate(x, y);
+      const pool = ctx.createRadialGradient(0, 0, 0, 0, 0, 46); pool.addColorStop(0, hexToRgba(color, .5 * power)); pool.addColorStop(1, hexToRgba(color, 0));
+      ctx.save(); ctx.scale(1, .55); ctx.fillStyle = pool; ctx.beginPath(); ctx.arc(0, 0, 46, 0, TAU); ctx.fill(); ctx.restore();
+      ctx.rotate(outward); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (let index = 0; index < 3; index += 1) {
+        const k = (t * .8 * power + index / 3) % 1; const px = -20 + k * 40; const alpha = Math.sin(Math.PI * k) * (.35 + .65 * power);
+        ctx.strokeStyle = hexToRgba(power < 1 ? '#9aa4b8' : '#ffffff', alpha); ctx.lineWidth = 3.4; ctx.beginPath(); ctx.moveTo(px - 6, -10); ctx.lineTo(px + 4, 0); ctx.lineTo(px - 6, 10); ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -5291,26 +6711,14 @@ import {
       const marker = transition.marker || transition.from;
       const available = Boolean(transition.available);
       const activeColor = transition.canActivate ? '#ffc975' : available ? color : '#6f788c';
-      ctx.save();
-      ctx.translate(marker.x, marker.y);
-      ctx.strokeStyle = activeColor;
-      ctx.fillStyle = hexToRgba(activeColor, available || transition.canActivate ? .14 : .045);
-      ctx.lineWidth = transition.kind === 'shortcut' ? 3 : 2;
-      ctx.shadowBlur = available || transition.canActivate ? 14 : 0;
-      ctx.shadowColor = activeColor;
-      ctx.beginPath();
-      if (transition.kind === 'shortcut') {
-        ctx.arc(0, 0, 21, 0, TAU);
-      } else {
-        ctx.rect(-26, -15, 52, 30);
+      this.drawPassage(marker.x, marker.y, marker.x < 100 ? 'left' : marker.x > W - 100 ? 'right' : marker.y < 100 ? 'up' : 'down', activeColor, available || transition.canActivate ? 1 : .3);
+      ctx.save(); ctx.translate(marker.x, marker.y);
+      if (transition.kind === 'shortcut' || !available) {
+        // Raccourci : poulie dorée. Passage scellé : cadenas de pierre.
+        ctx.strokeStyle = activeColor; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(0, 0, 21, 0, TAU); ctx.stroke();
+        ctx.setLineDash([5, 6]); ctx.beginPath(); ctx.arc(0, 0, 26, this.elapsed * .5, this.elapsed * .5 + TAU); ctx.stroke(); ctx.setLineDash([]);
       }
-      ctx.fill(); ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.rotate(marker.facing === 'right' ? 0 : marker.facing === 'down' ? Math.PI / 2 : marker.facing === 'left' ? Math.PI : -Math.PI / 2);
-      ctx.beginPath();
-      ctx.moveTo(-11, 0); ctx.lineTo(11, 0);
-      ctx.moveTo(4, -7); ctx.lineTo(12, 0); ctx.lineTo(4, 7);
-      ctx.stroke();
+      if (!available && !transition.canActivate) { ctx.fillStyle = '#cfd6e4'; roundRect(ctx, -7, -3, 14, 11, 2.5); ctx.fill(); ctx.strokeStyle = '#cfd6e4'; ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(0, -4, 4.6, Math.PI, TAU); ctx.stroke(); ctx.fillStyle = '#232a3a'; ctx.fillRect(-1.2, 1, 2.4, 4); }
       ctx.restore();
       if (transition.tracked) this.drawTrackedMarker(marker.x, marker.y - 27);
     }
@@ -5375,31 +6783,54 @@ import {
       ctx.restore();
     }
 
+    /** Mini-carte : passages, objectifs et relief, pour compenser le cadrage rapproché. */
+    renderMinimap(map) {
+      const w = 122; const h = 69; const scale = w / W; const narrow = this.viewWindow.w < 500;
+      const x = this.viewWindow.x + (narrow ? 8 : this.viewWindow.w - w - 24); const y = narrow ? 164 : 91;
+      if (narrow && this.arrival) return;
+      const dot = (px, py, color, radius = 2.2) => { uiCtx.fillStyle = color; uiCtx.beginPath(); uiCtx.arc(x + px * scale, y + py * scale, radius, 0, TAU); uiCtx.fill(); };
+      uiCtx.save();
+      uiCtx.fillStyle = 'rgba(5,8,16,.72)'; uiCtx.strokeStyle = hexToRgba(map.accent, .3); uiCtx.lineWidth = 1;
+      roundRect(uiCtx, x, y, w, h, 6); uiCtx.fill(); uiCtx.stroke();
+      for (const obstacle of map.obstacles || []) { uiCtx.fillStyle = isSolid(obstacle.kind) ? 'rgba(178,192,214,.42)' : 'rgba(92,150,190,.38)'; uiCtx.fillRect(x + obstacle.x * scale, y + obstacle.y * scale, obstacle.w * scale, obstacle.h * scale); }
+      const tracked = this.getTrackedTransitionId(map.region, map.id);
+      for (const transition of getSectorTransitions(map.region, map.id, this.state)) { const { from } = transition; dot(clamp(from.x, 14, W - 14), clamp(from.y, 20, H - 20), transition.connectionId === tracked ? '#ffc975' : this.getTransitionStatus(transition, map.region).available ? '#8bf0b2' : '#ff7d8e', transition.connectionId === tracked ? 3 : 2); }
+      if (map.sanctuary) dot(map.sanctuary.x, map.sanctuary.y, '#8de7ff');
+      for (const patrol of this.getPatrols(map)) if (this.isPatrolActive(patrol.id)) { const position = this.getPatrolPosition(patrol); dot(position.x, position.y, patrol.wanderer ? '#ffe27a' : '#ff9f7a', patrol.wanderer ? 2.6 : 1.6); }
+      for (const spot of this.getForage()) dot(spot.x, spot.y, '#9ff0a8', 1.6);
+      if (FISHING_SPOTS[map.id]) dot(FISHING_SPOTS[map.id].x, FISHING_SPOTS[map.id].y, '#5fc6ff', 2);
+      for (const resident of Object.values(RESIDENTS)) if (resident.map === map.id && !this.state.recruited.includes(resident.id)) dot(resident.x, resident.y, '#d9b8ff');
+      if (map.guardian && !this.state.flags[map.guardian.defeatFlag]) dot(map.guardian.x, map.guardian.y, '#ff5277', 3);
+      dot(this.state.player.x, this.state.player.y, '#ffffff', 2.6);
+      uiCtx.restore();
+    }
+
     renderSectorProgress(map) {
       const progress = this.getRegionProgress(map.region);
       const layout = WORLD_LAYOUTS[map.region];
       if (!layout) return;
-      const x = 24; const y = 91;
-      ctx.save();
-      ctx.fillStyle = 'rgba(5,8,16,.78)';
-      ctx.strokeStyle = hexToRgba(map.accent, .28);
-      roundRect(ctx, x, y, 190, 36, 6); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#b9c6d8'; ctx.font = '700 8px system-ui'; ctx.textAlign = 'left';
-      ctx.fillText(`EXPÉDITION · ${progress.discovered}/${progress.total} SECTEURS`, x + 10, y + 12);
+      const x = this.viewWindow.x + (this.viewWindow.w < 500 ? 8 : 24); const y = this.viewWindow.w < 500 ? 122 : 91;
+      this.renderMinimap(map);
+      uiCtx.save();
+      uiCtx.fillStyle = 'rgba(5,8,16,.78)';
+      uiCtx.strokeStyle = hexToRgba(map.accent, .28);
+      roundRect(uiCtx, x, y, 216, 36, 6); uiCtx.fill(); uiCtx.stroke();
+      uiCtx.fillStyle = '#b9c6d8'; uiCtx.font = '700 8px system-ui'; uiCtx.textAlign = 'left';
+      uiCtx.fillText(`EXPÉDITION ${progress.discovered}/${progress.total} · ÉCHOS ${countSecrets(this.state.flags, map.region)}/5`, x + 10, y + 12);
       layout.mainPath.forEach((sectorId, index) => {
         const discovered = this.state.discoveredSectors.includes(sectorId);
         const current = sectorId === map.id;
-        ctx.fillStyle = current ? '#ffffff' : discovered ? map.accent : '#3c4556';
-        ctx.beginPath(); ctx.arc(x + 14 + index * 28, y + 25, current ? 4.5 : 3.2, 0, TAU); ctx.fill();
+        uiCtx.fillStyle = current ? '#ffffff' : discovered ? map.accent : '#3c4556';
+        uiCtx.beginPath(); uiCtx.arc(x + 14 + index * 28, y + 25, current ? 4.5 : 3.2, 0, TAU); uiCtx.fill();
         if (index < layout.mainPath.length - 1) {
-          ctx.strokeStyle = discovered ? hexToRgba(map.accent, .5) : 'rgba(90,100,118,.3)';
-          ctx.beginPath(); ctx.moveTo(x + 19 + index * 28, y + 25); ctx.lineTo(x + 37 + index * 28, y + 25); ctx.stroke();
+          uiCtx.strokeStyle = discovered ? hexToRgba(map.accent, .5) : 'rgba(90,100,118,.3)';
+          uiCtx.beginPath(); uiCtx.moveTo(x + 19 + index * 28, y + 25); uiCtx.lineTo(x + 37 + index * 28, y + 25); uiCtx.stroke();
         }
       });
-      ctx.fillStyle = progress.guardianDefeated ? '#8bf0b2' : '#ffc975';
-      ctx.font = '800 7px system-ui';
-      ctx.fillText(progress.shardCollected ? 'ÉCLAT ACQUIS' : progress.guardianDefeated ? 'CHAMBRE OUVERTE' : 'GARDIEN ACTIF', x + 150, y + 28);
-      ctx.restore();
+      uiCtx.fillStyle = progress.guardianDefeated ? '#8bf0b2' : '#ffc975';
+      uiCtx.font = '800 7px system-ui';
+      uiCtx.fillText(progress.shardCollected ? 'ÉCLAT ACQUIS' : progress.guardianDefeated ? 'CHAMBRE OUVERTE' : 'GARDIEN ACTIF', x + 150, y + 28);
+      uiCtx.restore();
     }
 
     drawShard(x, y, color) {
@@ -5416,43 +6847,55 @@ import {
 
     drawPlayer(x, y) {
       const facing = this.state.player.facing;
-      const side = facing === 'left' ? -1 : 1;
-      const bob = Math.sin(this.elapsed * 7) * .9;
-      drawShadow(ctx, x, y + 15, 14, 6, .35);
-      ctx.save(); ctx.translate(x, y + bob);
-      ctx.fillStyle = '#0a0d17'; ctx.strokeStyle = '#8de7ff'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(-10, -16); ctx.lineTo(10, -16); ctx.lineTo(15, 15); ctx.lineTo(0, 22); ctx.lineTo(-15, 15); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#cbd7e8'; ctx.beginPath(); ctx.arc(0, -22, 8, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#11182a'; ctx.beginPath(); ctx.arc(0, -24, 8, Math.PI, TAU); ctx.fill();
-      ctx.strokeStyle = '#ff7fa8'; ctx.beginPath(); ctx.moveTo(side * 7, -1); ctx.lineTo(side * 18, 8); ctx.stroke();
-      ctx.fillStyle = '#8de7ff'; ctx.fillRect(side * 5 - (side < 0 ? 4 : 0), -23, 4, 2);
-      ctx.restore();
+      const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 74 : 0;
+      drawShadow(ctx, x, y + 17, 12, 4.6, .36);
+      drawGuardian(ctx, x, y - height, facing, this.elapsed, this.launch ? 0 : this.walk);
     }
 
     drawPartnerWorld(x, y) {
       const p = this.state.partner;
       const form = FORMS[p.formId] || FORMS.mote_feral;
       const stageScale = form.stage === 1 ? .44 : form.stage === 2 ? .53 : .62;
-      const facing = this.state.player.facing === 'left' ? -1 : 1;
-      drawShadow(ctx, x, y + 14, 22 + form.stage * 4, 7, .3);
-      drawMonster(ctx, x, y, stageScale, form.style, form.color, facing, form.stage, this.elapsed, { mark: p.bond >= 85 });
+      const facing = Math.abs(this.state.player.x - x) > 3 ? Math.sign(this.state.player.x - x) : this.partnerFacing || 1;
+      this.partnerFacing = facing;
+      const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 58 : 0;
+      drawShadow(ctx, x, y + 17, 17 + form.stage * 4, 6, .3);
+      // Le gabarit se voit : silhouette élargie ou affinée, robe pâlie avec l'âge.
+      const girth = clamp(1 + (getBuild(p.weight, form.stage).ratio - 1) * .3, .9, 1.16);
+      const { act } = this; const still = this.getAccessibilitySettings().reducedMotion; const time = still ? .4 : act?.time;
+      const pose = act && !this.launch ? getActPose(act.id, time) : null; const side = pose?.away ? -facing : facing; const foot = 34 * stageScale;
+      if (pose && !this.mirrorPass) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, false); ctx.restore(); }
+      ctx.save(); ctx.translate(x + (pose?.dx || 0) * facing, y - height + foot + (pose?.dy || 0)); ctx.rotate((pose?.turn || 0) * side); ctx.scale(girth * (pose?.sx || 1), pose?.sy || 1);
+      drawCreature(ctx, 0, -foot, stageScale, form.style, getCoat(form.color, p.ageDays), side, form.stage, still && pose ? 0 : this.elapsed, { mark: p.bond >= 85, walk: this.walk, attack: pose?.attack, closed: pose?.closed });
+      ctx.restore();
+      if (this.mirrorPass || this.launch) return;
+      if (pose) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, true); ctx.restore(); }
+      if (act?.id === 'sleep') { drawSnooze(uiCtx, x + 12 * side, y - 16 - form.stage * 5, time); return; }
+      const mood = getMood(p, this.state.companion.life, this.state.timeMinutes);
+      // Un besoin reste affiché ; une simple humeur ne passe que de temps en temps.
+      if (mood && (['ill', 'charge', 'hungry', 'tired'].includes(mood.id) || this.elapsed % 9 < 3)) drawMood(uiCtx, x + 15, y - 46 - form.stage * 6, mood.id, this.elapsed);
     }
 
     drawEntityLabel(x, y, title, subtitle = '') {
-      ctx.save();
-      ctx.font = '800 9px system-ui';
-      const width = Math.max(ctx.measureText(title).width + 18, subtitle ? ctx.measureText(subtitle).width + 18 : 0, 74);
-      ctx.fillStyle = 'rgba(5,8,16,.83)'; ctx.strokeStyle = 'rgba(141,231,255,.17)';
-      roundRect(ctx, x - width / 2, y - 11, width, subtitle ? 28 : 17, 4); ctx.fill(); ctx.stroke();
-      ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = '#edf6ff'; ctx.fillText(title, x, y - 8);
-      if (subtitle) { ctx.font = '600 7px system-ui'; ctx.fillStyle = '#9aa9bc'; ctx.fillText(subtitle, x, y + 3); }
-      ctx.restore();
+      if (this.mirrorPass) return;
+      uiCtx.save();
+      const { player } = this.state;
+      // L'étiquette s'efface quand le joueur passe derrière elle.
+      if (Math.abs(player.x - x) < 52 && Math.abs(player.y - y) < 34) uiCtx.globalAlpha = .28;
+      uiCtx.font = '800 9px system-ui';
+      const width = Math.max(uiCtx.measureText(title).width + 18, subtitle ? uiCtx.measureText(subtitle).width + 18 : 0, 74);
+      uiCtx.fillStyle = 'rgba(5,8,16,.83)'; uiCtx.strokeStyle = 'rgba(141,231,255,.17)';
+      roundRect(uiCtx, x - width / 2, y - 11, width, subtitle ? 28 : 17, 4); uiCtx.fill(); uiCtx.stroke();
+      uiCtx.textAlign = 'center'; uiCtx.textBaseline = 'top'; uiCtx.fillStyle = '#edf6ff'; uiCtx.fillText(title, x, y - 8);
+      if (subtitle) { uiCtx.font = '600 7px system-ui'; uiCtx.fillStyle = '#9aa9bc'; uiCtx.fillText(subtitle, x, y + 3); }
+      uiCtx.restore();
     }
 
     drawTrackedMarker(x, y) {
-      ctx.save(); ctx.translate(x, y + Math.sin(this.elapsed * 4) * 4);
-      ctx.fillStyle = '#ffc975'; ctx.shadowBlur = 12; ctx.shadowColor = '#ffc975';
-      ctx.beginPath(); ctx.moveTo(0, 9); ctx.lineTo(-7, -4); ctx.lineTo(7, -4); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0; ctx.restore();
+      if (this.mirrorPass) return;
+      uiCtx.save(); uiCtx.translate(x, y + Math.sin(this.elapsed * 4) * 4);
+      uiCtx.fillStyle = '#ffc975'; uiCtx.shadowBlur = 12; uiCtx.shadowColor = '#ffc975';
+      uiCtx.beginPath(); uiCtx.moveTo(0, 9); uiCtx.lineTo(-7, -4); uiCtx.lineTo(7, -4); uiCtx.closePath(); uiCtx.fill(); uiCtx.shadowBlur = 0; uiCtx.restore();
     }
 
     renderAmbientParticles(map) {
@@ -5487,28 +6930,50 @@ import {
     renderBattle() {
       const map = MAPS[this.state.map] || MAPS.city;
       this.renderMapBackground(map);
-      const b = this.battle;
-      const p = this.state.partner;
-      const form = FORMS[p.formId] || FORMS.mote_feral;
       const floor = ctx.createLinearGradient(0, 280, 0, H);
       floor.addColorStop(0, 'rgba(4,7,14,.08)'); floor.addColorStop(1, 'rgba(2,3,8,.86)');
       ctx.fillStyle = floor; ctx.fillRect(0, 260, W, H - 260);
       ctx.strokeStyle = hexToRgba(map.accent, .2); ctx.lineWidth = 2;
       ctx.beginPath(); ctx.ellipse(W / 2, 342, 390, 105, 0, 0, TAU); ctx.stroke();
       for (let i = 0; i < 5; i += 1) { ctx.beginPath(); ctx.ellipse(W / 2, 342, 110 + i * 64, 30 + i * 17, 0, 0, TAU); ctx.stroke(); }
+      this.renderBattleActors();
+    }
 
-      const allyX = 270 + Math.sin(Math.PI * b.allyLunge) * 95;
-      const enemyX = 690 - Math.sin(Math.PI * b.enemyLunge) * 95;
-      const allyY = 292 + (b.hitAlly > 0 ? rand(-4, 4) : 0);
-      const enemyY = 270 + (b.hitEnemy > 0 ? rand(-4, 4) : 0);
-      drawShadow(ctx, allyX, 342, 60, 15, .45);
-      drawShadow(ctx, enemyX, 340, 68, 17, .45);
-      if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 64);
-      if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 70);
-      drawMonster(ctx, allyX, allyY, 1.55 + form.stage * .12, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85 });
-      drawMonster(ctx, enemyX, enemyY, b.enemy.final ? 2.05 : b.enemy.boss ? 1.8 : 1.55, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss });
+    renderBattleActors() {
+      const b = this.battle;
+      const p = this.state.partner;
+      const form = FORMS[p.formId] || FORMS.mote_feral;
+      const still = this.getAccessibilitySettings().reducedMotion;
+      // Approche accélérée, contact tenu, retour souple.
+      const reach = (lunge, ranged) => {
+        if (still || lunge <= 0) return 0;
+        const q = 1 - lunge; if (ranged) return -Math.sin(Math.PI * q) * 16;
+        return (q < 1 - IMPACT ? (q / (1 - IMPACT)) ** 2 : q < .45 ? 1 : 1 - smooth01((q - .45) / .55)) * 262;
+      };
+      const hurt = (hit, lunge) => (lunge > IMPACT ? 0 : hit);
+      const hitEnemy = hurt(b.hitEnemy, b.allyLunge); const hitAlly = hurt(b.hitAlly, b.enemyLunge);
+      const fallen = b.ended ? clamp(1 - b.timer / (b.result === 'victory' ? 1 : 1.25), 0, 1) : 0;
+      const enemyScale = b.enemy.final ? 2.05 : b.enemy.boss ? 1.85 : 1.6; const allyScale = 1.55 + form.stage * .12;
+      const allyX = 270 + reach(b.allyLunge, b.allyRanged) - (still ? 0 : hitAlly * 26); const enemyX = 690 - reach(b.enemyLunge, b.enemyRanged) + (still ? 0 : hitEnemy * 26);
+      const allyY = 346 - 34 * allyScale; const enemyY = 344 - 34 * enemyScale;
+      const actor = (side, x, y, foot, scale, draw) => {
+        const lost = b.ended && (b.result === 'victory') === (side === 'enemy') ? fallen : 0;
+        const paint = () => { ctx.save(); ctx.globalAlpha = 1 - lost; ctx.translate(x, foot); ctx.scale(1, 1 - lost * .55); ctx.translate(-x, -foot); draw(); ctx.restore(); };
+        drawShadow(ctx, x, foot - 2, 38 * scale, 9.5 * scale, .42 * (1 - lost));
+        if (this.gpu) this.drawMirrored(foot + 3, paint);
+        paint();
+      };
+      ctx.save(); ctx.translate(128, 300); ctx.scale(2.35, 2.35);
+      drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0); ctx.restore();
+      const helper = RESIDENTS[b.enemy.helper];
+      if (helper) actor('helper', 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 300, 1.05, () => drawCreature(ctx, 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 1.05, helper.style, helper.color, 1, 1, this.elapsed, { attack: Math.sin(Math.PI * b.helperLunge) }));
+      if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 74);
+      if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 82);
+      actor('ally', allyX, allyY, 346, allyScale, () => drawCreature(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }));
+      actor('enemy', enemyX, enemyY, 344, enemyScale, () => drawCreature(ctx, enemyX, enemyY, enemyScale, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss, attack: Math.sin(Math.PI * clamp(b.enemyLunge * 1.3, 0, 1)), hurt: hitEnemy, pale: b.enemy.final, phaseTwo: b.enemy.phaseTwo }));
+      this.renderBattleEffects(b, still);
 
-      if (b.skillBurst > 0) {
+      if (b.skillBurst > 0 && !this.gpu) {
         ctx.save(); ctx.globalCompositeOperation = 'screen';
         const g = ctx.createRadialGradient(480, 270, 0, 480, 270, 300 * b.skillBurst);
         g.addColorStop(0, 'rgba(255,255,255,.5)'); g.addColorStop(.22, hexToRgba(form.color, .32)); g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -5517,6 +6982,49 @@ import {
       if (b.enemy.final && b.enemy.phaseTwo) {
         ctx.strokeStyle = 'rgba(228,232,255,.24)';
         for (let i = 0; i < 9; i += 1) { const a = this.elapsed * .5 + i * TAU / 9; ctx.beginPath(); ctx.moveTo(enemyX, enemyY); ctx.lineTo(enemyX + Math.cos(a) * 145, enemyY + Math.sin(a) * 145); ctx.stroke(); }
+      }
+    }
+
+    renderBattleEffects(b, still) {
+      const spots = { ally: { x: 270, y: 285 }, enemy: { x: 690, y: 275 } };
+      for (const effect of b.effects || []) {
+        const target = spots[effect.side]; const source = spots[effect.side === 'enemy' ? 'ally' : 'enemy']; const direction = Math.sign(target.x - source.x);
+        const age = effect.age - .115; const strike = clamp(age / .3, 0, 1);
+        uiCtx.save(); uiCtx.lineCap = 'round'; uiCtx.globalCompositeOperation = 'lighter';
+        if (!still && !effect.support) {
+          if (effect.ranged && effect.age < .24) {
+            // Trait d'énergie : tête brillante et sillage torsadé.
+            const k = clamp(effect.age / .14, 0, 1); const hx = lerp(source.x + direction * 40, target.x, k);
+            for (let strand = 0; strand < (effect.unison ? 7 : 3); strand += 1) {
+              uiCtx.strokeStyle = hexToRgba(strand ? effect.color : '#ffffff', .8); uiCtx.lineWidth = (effect.unison ? 7 : 4.5) - strand * .7; uiCtx.beginPath();
+              for (let step = 0; step <= 12; step += 1) { const j = step / 12; const x = lerp(source.x + direction * 40 + (hx - source.x - direction * 40) * .25, hx, j); const y = lerp(source.y, target.y, j) + Math.sin(j * 9 + strand * 2.1 + effect.age * 40) * strand * 5; if (step) uiCtx.lineTo(x, y); else uiCtx.moveTo(x, y); }
+              uiCtx.stroke();
+            }
+          }
+          if (age > 0 && strike < 1) {
+            const fadeOut = 1 - strike;
+            uiCtx.strokeStyle = hexToRgba(effect.color, fadeOut * .85); uiCtx.lineWidth = 7 * fadeOut + 1; uiCtx.beginPath(); uiCtx.ellipse(target.x, target.y + 10, 24 + strike * (effect.critical ? 125 : 82), 18 + strike * (effect.critical ? 88 : 56), 0, 0, TAU); uiCtx.stroke();
+            if (!effect.ranged) for (let claw = 0; claw < 3; claw += 1) {
+              const offset = (claw - 1) * 19; const sweep = clamp(strike * 2.4 - claw * .12, 0, 1);
+              uiCtx.fillStyle = claw === 1 ? `rgba(255,255,255,${fadeOut})` : hexToRgba(effect.color, fadeOut); uiCtx.beginPath();
+              const x0 = target.x - direction * 46 + offset; const y0 = target.y - 58; const x1 = lerp(x0, target.x + direction * 40 + offset, sweep); const y1 = lerp(y0, target.y + 56, sweep);
+              uiCtx.moveTo(x0, y0); uiCtx.quadraticCurveTo((x0 + x1) / 2 + direction * 20, (y0 + y1) / 2 - 12, x1, y1); uiCtx.quadraticCurveTo((x0 + x1) / 2 + direction * 9, (y0 + y1) / 2 - 2, x0, y0); uiCtx.fill();
+            } else for (let ray = 0; ray < 11; ray += 1) { const a = ray * TAU / 11 + .3; const inner = 14 + strike * 50; uiCtx.strokeStyle = hexToRgba(ray % 2 ? '#ffffff' : effect.color, fadeOut); uiCtx.lineWidth = 3.4 * fadeOut + .6; uiCtx.beginPath(); uiCtx.moveTo(target.x + Math.cos(a) * inner, target.y + Math.sin(a) * inner); uiCtx.lineTo(target.x + Math.cos(a) * (inner + 34 * fadeOut), target.y + Math.sin(a) * (inner + 34 * fadeOut)); uiCtx.stroke(); }
+          }
+        } else if (!still) {
+          const k = clamp(effect.age / .7, 0, 1);
+          for (let ring = 0; ring < 3; ring += 1) { const y = target.y + 58 - ((k * 1.2 + ring * .16) % 1) * 120; uiCtx.strokeStyle = hexToRgba(effect.color, .7 * (1 - k)); uiCtx.lineWidth = 2.6; uiCtx.beginPath(); uiCtx.ellipse(target.x, y, 58, 14, 0, 0, TAU); uiCtx.stroke(); }
+        }
+        uiCtx.globalCompositeOperation = 'source-over';
+        if (age > 0 || effect.support || still) {
+          const life = clamp((effect.support || still ? effect.age : age) / 1.05, 0, 1); const pop = still ? 1 : 1 + Math.max(0, 1 - life * 7) * .8;
+          uiCtx.globalAlpha = life > .7 ? (1 - life) / .3 : 1; uiCtx.textAlign = 'center'; uiCtx.lineJoin = 'round';
+          uiCtx.translate(target.x + (effect.support ? 0 : direction * 18), target.y - 78 - (still ? 0 : (1 - (1 - life) ** 3) * 34)); uiCtx.scale(pop, pop);
+          uiCtx.font = `900 ${effect.support ? 17 : effect.critical ? 42 : 31}px system-ui`; uiCtx.lineWidth = 6; uiCtx.strokeStyle = 'rgba(5,8,17,.85)'; uiCtx.fillStyle = effect.support ? effect.color : effect.critical ? '#ffd36b' : '#ffffff';
+          uiCtx.strokeText(effect.text, 0, 0); uiCtx.fillText(effect.text, 0, 0);
+          if (effect.critical) { const label = effect.unison ? 'UNISSON' : 'CRITIQUE'; uiCtx.font = '900 11px system-ui'; uiCtx.lineWidth = 4; uiCtx.strokeText(label, 0, 15); uiCtx.fillText(label, 0, 15); }
+        }
+        uiCtx.restore();
       }
     }
 
@@ -5539,6 +7047,7 @@ import {
     showEnding() {
       if (!this.state) return;
       this.mode = 'ending';
+      DOM.toast.classList.add('hidden');
       document.body.classList.remove('game-active', 'in-battle');
       DOM.battleUi.classList.add('hidden');
       DOM.menu.classList.add('hidden');
@@ -5559,11 +7068,15 @@ import {
         : completedChronicles.length
           ? ` ${completedChronicles.length} chronique(s) de retour témoignent déjà que reconstruire ne signifie pas effacer. Les autres mémoires pourront encore être suivies.`
           : ' Ses territoires conservent encore des mémoires auxquelles la cité devra choisir de répondre.';
-      DOM.endingCopy.textContent = endingBase + chronicleEpilogue;
+      const path = getCityPath(getDistrictBalance(this.state)); const friends = getFriendships(this.state);
+      const memories = friends.length ? ` ${friends.slice(0, 2).map((id) => FRIENDSHIPS[id].memory).join(' ')}` : '';
+      DOM.endingTitle.textContent = EPILOGUES[path].title; DOM.endingTitle.style.setProperty('color', EPILOGUES[path].color);
+      DOM.endingCopy.textContent = [endingBase, EPILOGUES[path].text, memories, chronicleEpilogue].map((part) => part.trim()).filter(Boolean).join('\n\n');
       DOM.endingStats.innerHTML = `
         <span>${this.state.recruited.length}/12 HABITANTS</span>
         <span>CITÉ ${this.getCityScore()}</span>
         <span>${completedChronicles.length}/${CHRONICLE_IDS.length} CHRONIQUES</span>
+        <span>${friends.length}/${FRIENDSHIP_IDS.length} AMITIÉS</span>
         <span>${this.getTotalWins()} VICTOIRES</span>
         <span>${p.evolutions.length} FORMES</span>
         <span>JOUR ${formatTime(this.state.timeMinutes).day}</span>
@@ -5635,6 +7148,7 @@ import {
         }
         for (const sector of layout.sectors) {
           for (const event of sector.events || []) this.state.flags[event.onceFlag] = false;
+          this.state.flags[secretFlag(sector.id)] = false;
         }
       }
       this.state.unlockedMaps = this.state.unlockedMaps.filter((id) => id !== 'void');

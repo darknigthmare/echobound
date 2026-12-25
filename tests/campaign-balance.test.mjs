@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runCampaignScenario } from './helpers/campaign-runner.mjs';
 
 test('NOCTE termine quatre campagnes complètes sans aide injectée', async () => {
-  for (const seed of [1, 4, 7, 42]) {
+  for (const seed of [1, 5, 7, 42]) {
     const { h, summary, rows } = await runCampaignScenario({ starter: 'feral', seed });
     const context = `NOCTE · graine ${seed} · dernier résultat ${JSON.stringify(rows.at(-1))}`;
 

@@ -5,6 +5,9 @@
  * partner's history and produces deterministic evolution / New Cycle+ plans.
  */
 
+import { getWeightAffinity } from './partner-body.js';
+import { SECRET_FORMS } from './secret-forms.js';
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const number = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
 const bounded = (value, fallback = 0) => clamp(number(value, fallback), 0, 100);
@@ -133,6 +136,9 @@ const scoreEvolutionPaths = (partner, care, stats, targetStage) => {
     },
   };
 
+  // Le gabarit n'entre dans le score que s'il s'écarte du repère de la forme.
+  for (const [pathId, value] of Object.entries(getWeightAffinity(partner.weight, targetStage - 1) || {})) if (value > 0) breakdown[pathId].build = value;
+
   // Concord is an earned route, not an accidental result of middling stats.
   const concordBondFloor = targetStage === 3 ? 84 : 76;
   const concordStabilityFloor = targetStage === 3 ? 58 : 48;
@@ -153,7 +159,7 @@ const scoreEvolutionPaths = (partner, care, stats, targetStage) => {
  */
 export function evaluateEvolution(partner = {}) {
   const formId = String(partner.formId || '');
-  const currentStage = FORM_STAGES[formId] || 0;
+  const currentStage = FORM_STAGES[formId] || (Object.hasOwn(SECRET_FORMS, formId) ? SECRET_FORMS[formId].stage : 0);
   const requiredLevel = EVOLUTION_LEVELS[currentStage] || null;
   const level = Math.max(0, Math.floor(number(partner.level)));
   const care = evaluateCare(partner);
@@ -235,12 +241,12 @@ export function getEvolutionGuide(partner = {}) {
   const labels = {
     power: 'Puissance', speed: 'Vitesse', instinct: 'Instinct', strain: 'Tension',
     morale: 'Moral', guard: 'Défense', discipline: 'Discipline', stability: 'Soins',
-    bond: 'Lien', balance: 'Équilibre', disciplineBalance: 'Discipline équilibrée',
+    bond: 'Lien', balance: 'Équilibre', disciplineBalance: 'Discipline équilibrée', build: 'Gabarit',
   };
   const advice = {
-    feral: 'Entraîne la puissance et la vitesse. Une forte tension peut aussi peser dans cette voie ; négliger ton partenaire n’est pas nécessaire.',
-    aegis: 'Entraîne la défense, travaille la communication et garde un rythme de repas et de repos régulier.',
-    oracle: 'Entraîne l’esprit, soutiens le moral et garde les besoins bas pour stabiliser la mémoire.',
+    feral: 'Entraîne la puissance et la vitesse. Une forte tension peut aussi peser dans cette voie ; négliger ton partenaire n’est pas nécessaire. Un corps svelte aide.',
+    aegis: 'Entraîne la défense, travaille la communication et garde un rythme de repas et de repos régulier. Un corps massif aide.',
+    oracle: 'Entraîne l’esprit, soutiens le moral et garde les besoins bas pour stabiliser la mémoire. Un corps svelte aide.',
     concord: 'Équilibre les quatre aptitudes, renforce le lien et vise une discipline proche de 65.',
   };
   const routes = decision.targetStage ? PATH_ORDER.map((id) => {
