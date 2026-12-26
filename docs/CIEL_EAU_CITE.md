@@ -36,3 +36,14 @@ Le test d’équilibrage de NOCTE utilise des graines fixes. Le bonus météo d�
 - Safari et Firefox.
 
 Hors du lot : réseau, coopération, échanges entre joueurs, et expéditions à défi proposées par l’audit de référence.
+
+## Matières, lumière et air (pwa.14)
+
+- **Relief** : normales à deux échelles, tirées des hauteurs et d'un bruit procédural ; occlusion ambiante et cavités gravées à l'arrivée dans un lieu.
+- **Ombres** : directionnelles, avec une pénombre qui s'élargit avec la distance. Les silhouettes projettent la leur.
+- **Créatures** : volume lu dans la peinture, diffusion sous la surface, parties fines translucides, liseré de Fresnel, dessous assombri.
+- **Eau et sols lisses** : réflexion plane des silhouettes, Fresnel, absorption, caustiques cellulaires.
+- **Air** : trois tranches de brume en volume, ombrées par le relief, traversées de rayons et éclairées par les lampes (Haute et Ultra seulement).
+- **Image** : courbe ACES complète (matrices RRT/ODT), halo des surfaces émissives, netteté locale.
+
+Coût mesuré en rendu logiciel : environ 30 % de plus par image en Haute. Le régulateur existant baisse la résolution si l'appareil peine.

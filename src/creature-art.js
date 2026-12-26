@@ -41,7 +41,7 @@ function palette(color, pale) {
   };
 }
 
-function makeBrush(ctx, colors, closed = false) {
+function makeBrush(ctx, colors, closed = false, seen = null) {
   const paint = (top, bottom, upper = colors.lit, lower = colors.shade, middle = colors.base) => {
     const gradient = ctx.createLinearGradient(-4, top, 5, bottom);
     gradient.addColorStop(0, upper); gradient.addColorStop(.42, middle); gradient.addColorStop(1, lower);
@@ -75,6 +75,7 @@ function makeBrush(ctx, colors, closed = false) {
     ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(x, y, radius * 3, 0, TAU); ctx.fill();
   };
   const eye = (x, y, radius, tilt = 0) => {
+    seen?.push([ctx.getTransform(), x, y, radius, tilt]);
     if (closed) { ctx.lineWidth = 1.7; ctx.strokeStyle = '#0a0d18'; ctx.beginPath(); ctx.arc(x, y - radius * .5, radius * 1.4, .35, 2.8); ctx.stroke(); return; }
     glow(x, y, radius, .8);
     ctx.fillStyle = '#0a0d18'; ctx.beginPath(); ctx.ellipse(x, y, radius * 1.5, radius * 1.15, tilt, 0, TAU); ctx.fill();
@@ -352,7 +353,7 @@ function drawArchitect(ctx, art, colors, pose, phaseTwo) {
 }
 
 export function drawCreature(ctx, x, y, scale, style, color, facing = 1, stage = 1, t = 0, options = {}) {
-  const colors = palette(color, options.pale); const art = makeBrush(ctx, colors, options.closed);
+  const colors = palette(color, options.pale); const art = makeBrush(ctx, colors, options.closed, options.seen);
   const walk = clamp01(options.walk || 0); const phase = x * .013 + y * .007; const time = t + phase;
   const pose = { t: time, walk, swing: t * 10 + phase, lift: Math.sin(time * 2.4) * 1.1 - Math.abs(Math.sin(t * 10)) * 1.4 * walk, attack: clamp01(options.attack || 0) };
   const hurt = clamp01(options.hurt || 0);
@@ -374,9 +375,15 @@ export function drawCreature(ctx, x, y, scale, style, color, facing = 1, stage =
   ctx.restore();
 }
 
+/** Repose les regards notés dans `options.seen`, par-dessus un motif. */
+export function drawEyes(ctx, seen, color, closed) {
+  const art = makeBrush(ctx, palette(color), closed);
+  for (const [matrix, ...eye] of seen) { ctx.setTransform(matrix); art.eye(...eye); }
+}
+
 /** Le Gardien : manteau long, écharpe d'écho et lanterne, dans quatre directions. */
-export function drawGuardian(ctx, x, y, facing, t, walk = 0) {
-  const colors = palette('#5f86b8'); const art = makeBrush(ctx, colors); const glow = makeBrush(ctx, palette('#8de7ff')); const scarf = palette('#ff7fa8');
+export function drawGuardian(ctx, x, y, facing, t, walk = 0, { coat = '#5f86b8', scarf: wool = '#ff7fa8', lantern = '#8de7ff' } = {}) {
+  const colors = palette(coat); const art = makeBrush(ctx, colors); const glow = makeBrush(ctx, palette(lantern)); const scarf = palette(wool);
   const side = facing === 'left' ? -1 : 1; const profile = facing === 'left' || facing === 'right'; const back = facing === 'up';
   const swing = Math.sin(t * 10) * walk; const bob = -Math.abs(Math.cos(t * 10)) * 1.5 * walk + Math.sin(t * 2.2) * .35;
   const skin = ['#f3cfb2', '#8d5d4c', '#d6a284']; const leather = ['#6b5b52', '#1c1720', '#40353a'];
@@ -389,10 +396,10 @@ export function drawGuardian(ctx, x, y, facing, t, walk = 0) {
   if (!back) art.shape(-13, 6, (c) => { c.moveTo(-9, -12); c.lineTo(-4, -13); c.lineTo(-4, 3); c.lineTo(-10, 2); }, ...leather);
   art.limb(-6, -9, 2.8, -8 - swing * 3, 1, 2.2, ...art.far);
   art.shape(-14, 14, (c) => { c.moveTo(-6, -13); c.quadraticCurveTo(0, -16, 6, -13); c.quadraticCurveTo(8, -3, 10 + walk, 11); c.quadraticCurveTo(5, 14, 1, 11); c.quadraticCurveTo(-5, 14, -10 - walk * 2, 11); c.quadraticCurveTo(-8, -3, -6, -13); });
-  if (!back) { art.line(1.1, colors.deep, (c) => { c.moveTo(profile ? 4 : 0, -11); c.lineTo(profile ? 5 : 0, 11); }); art.line(1.2, '#8de7ff', (c) => { c.moveTo(-9, 9); c.quadraticCurveTo(0, 12, 9, 9); }); } else { art.shape(-12, 5, (c) => { c.moveTo(-6, -11); c.lineTo(6, -11); c.lineTo(7, 3); c.lineTo(-7, 3); }, ...leather); art.line(1.2, '#c79a5b', (c) => { c.moveTo(-6, -5); c.lineTo(6, -5); }); }
+  if (!back) { art.line(1.1, colors.deep, (c) => { c.moveTo(profile ? 4 : 0, -11); c.lineTo(profile ? 5 : 0, 11); }); art.line(1.2, lantern, (c) => { c.moveTo(-9, 9); c.quadraticCurveTo(0, 12, 9, 9); }); } else { art.shape(-12, 5, (c) => { c.moveTo(-6, -11); c.lineTo(6, -11); c.lineTo(7, 3); c.lineTo(-7, 3); }, ...leather); art.line(1.2, '#c79a5b', (c) => { c.moveTo(-6, -5); c.lineTo(6, -5); }); }
   art.line(1.6, leather[1], (c) => { c.moveTo(-7.4, 0); c.quadraticCurveTo(0, 2, 7.4, 0); });
   const handX = 9 + swing * 3; art.limb(6, -9, 2.8, handX, 0, 2.2); art.ball(handX, 1.4, 1.9, 1.9, ...skin);
-  glow.glow(handX + 1, 7, 4, .9); art.line(.9, '#d9b676', (c) => { c.moveTo(handX, 2); c.lineTo(handX + 1, 4); }); ctx.fillStyle = '#d9b676'; ctx.fillRect(handX - 1.6, 3.6, 5.2, 1.2); ctx.fillStyle = '#baf4ff'; ctx.fillRect(handX - 1.2, 4.8, 4.4, 5);
+  glow.glow(handX + 1, 7, 4, .9); art.line(.9, '#d9b676', (c) => { c.moveTo(handX, 2); c.lineTo(handX + 1, 4); }); ctx.fillStyle = '#d9b676'; ctx.fillRect(handX - 1.6, 3.6, 5.2, 1.2); ctx.fillStyle = mixColor(lantern, '#ffffff', .45); ctx.fillRect(handX - 1.2, 4.8, 4.4, 5);
   art.shape(-16, -9, (c) => { c.moveTo(-6, -14); c.quadraticCurveTo(0, -17, 6, -14); c.quadraticCurveTo(5, -9, 0, -9); c.quadraticCurveTo(-5, -9, -6, -14); }, scarf.lit, scarf.shade, scarf.base); if (back) ribbon();
   art.ball(0, -20, 6.4, 6.8, ...skin);
   art.shape(-30, -14, (c) => { if (back) { c.moveTo(-7.5, -20); c.bezierCurveTo(-8, -31, 8, -31, 7.5, -20); c.quadraticCurveTo(6, -13, 0, -12.5); c.quadraticCurveTo(-6, -13, -7.5, -20); } else { c.moveTo(-7.8, -17); c.bezierCurveTo(-10, -31, 6, -32, 8, -22.5); c.quadraticCurveTo(3, -25, profile ? 0 : -3, -22); c.quadraticCurveTo(-4, -18, -4.5, -14.5); } }, '#7486a8', '#111728', '#35415f');

@@ -8,6 +8,7 @@ import { normalizeRift } from './deep-rift.js';
 import { normalizeGuide } from './first-steps.js';
 import { normalizeQuests } from './resident-quests.js';
 import { normalizeDistrict } from './district-wishes.js';
+import { normalizeWardrobe } from './wardrobe.js';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const number = (value, min, max) => (Number.isFinite(value) ? clamp(value, min, max) : min);
@@ -51,6 +52,7 @@ export function normalizeCompanion(raw, { veteran = false } = {}) {
     rift: normalizeRift(source.rift),
     quests,
     district: normalizeDistrict(source.district, quests.done),
+    wardrobe: normalizeWardrobe(source.wardrobe),
     guide: normalizeGuide(source.guide || { off: veteran }),
   };
 }

@@ -131,6 +131,7 @@ import { drawDistrict, drawProp } from './district-art.js';
 import { EVENT_IDS, EVENT_SPOT, HELPERS, MARKET_LOT, finishEvent, getCityEvent, getPrice, getVolunteers } from './city-events.js';
 import { FRIENDSHIPS, FRIENDSHIP_IDS, FRIENDSHIP_REWARD, getFriendshipId, getFriendships, hasFriend, hearMeeting, isFriendship } from './friendships.js';
 import { EPILOGUES, drawEpilogue, getCityPath } from './epilogues.js';
+import { OUTFITS, ROBES, drawDressed, getWorn, wear } from './wardrobe.js';
 import { getRoutine, stepWalkers } from './city-routine.js';
 import { drawEvolution } from './evolution-scene.js';
 import { ACT_SECONDS, IDLE_DELAY, chooseIdleAct, drawActProps, drawSnooze, getActPose } from './partner-acts.js';
@@ -3285,7 +3286,7 @@ import {
       }
       if (unlocked.length && showToast) {
         const first = unlocked[0];
-        const suffix = unlocked.length > 1 ? ` +${unlocked.length - 1} autre(s)` : '';
+        const suffix = `${unlocked.length > 1 ? ` +${unlocked.length - 1} autre(s)` : ''}${unlocked.some(({ id }) => [ROBES, OUTFITS].some((set) => Object.values(set).some(({ unlock }) => unlock === id))) ? ' · nouvelle apparence' : ''}`;
         this.toast(`Succès : ${first.name}${suffix} · +${unlocked.length * 25} crédits`, 4200);
         this.audio.play('recruit');
       }
@@ -3644,9 +3645,28 @@ import {
         </div>
         ${this.renderPartnerLife()}
         ${this.renderPartnerCare()}
+        ${this.renderWardrobe()}
         ${this.renderRepertoire()}
         ${this.renderEvolutionGuide()}
       `;
+      this.paintPortraits();
+    }
+
+    renderWardrobe() {
+      const form = FORMS[this.state.partner.formId]; const { achievements, companion: { wardrobe } } = this.state;
+      const shelf = (slot, set, title, plain, data) => {
+        const card = (id, piece) => {
+          const open = !piece || achievements.includes(piece.unlock); const worn = open && (wardrobe[slot] || '') === id;
+          const goal = ACHIEVEMENTS.find((achievement) => achievement.id === piece?.unlock);
+          return `<button class="echo-card robe-card ${open ? '' : 'locked'}" data-menu-action="wear:${slot}:${id}" aria-pressed="${worn}" ${open ? '' : 'disabled'}><canvas width="192" height="160" ${data} data-${slot}="${id}" aria-hidden="true"></canvas><strong>${piece ? piece.name : plain}</strong><small>${open ? piece?.text || (slot === 'robe' ? 'La couleur de sa forme, sans parure.' : 'Celle de ton premier jour à Nox Arca.') : `${goal.name} : ${goal.text}`}</small><em>${worn ? 'PORTÉE' : open ? 'PORTER' : 'À GAGNER'}</em></button>`;
+        };
+        const ids = Object.keys(set);
+        return `<h4>${title} · ${ids.filter((id) => achievements.includes(set[id].unlock)).length}/${ids.length}</h4><div class="echo-cards">${card('', null)}${ids.map((id) => card(id, set[id])).join('')}</div>`;
+      };
+      return `<section class="partner-guide" aria-labelledby="wardrobe-heading"><h3 id="wardrobe-heading">GARDE-ROBE</h3>
+        <p>Chaque succès ouvre une robe ou une tenue. Elles changent l’apparence, jamais les aptitudes.</p>
+        ${shelf('robe', ROBES, 'ROBES DU PARTENAIRE', 'ROBE NATURELLE', `data-style="${form.style}" data-color="${form.color}" data-stage="${form.stage}"`)}
+        ${shelf('outfit', OUTFITS, 'TENUES DU GARDIEN', 'TENUE D’ORIGINE', '')}</section>`;
     }
 
     renderPartnerCare() {
@@ -3933,11 +3953,12 @@ import {
     }
 
     paintPortraits() {
-      DOM.menuContent.querySelectorAll('canvas[data-style]').forEach((canvas) => {
+      DOM.menuContent.querySelectorAll('canvas[data-style], canvas[data-outfit]').forEach((canvas) => {
         const target = canvas.getContext('2d'); const { style, color, stage } = canvas.dataset;
         target.scale(canvas.width / 96, canvas.height / 80);
-        drawCreature(target, 48, 42, .78, style, color, 1, Number(stage), 1.2);
-        if (!canvas.closest('.locked')) return;
+        if (style) drawDressed(target, 48, 42, .78, style, color, 1, Number(stage), 1.2, {}, ROBES[canvas.dataset.robe]);
+        else { target.translate(48, 46); target.scale(1.6, 1.6); drawGuardian(target, 0, 0, 'right', 1.2, 0, OUTFITS[canvas.dataset.outfit]); return; }
+        if (!canvas.closest('.locked') || canvas.dataset.robe) return;
         target.globalCompositeOperation = 'source-in'; target.fillStyle = '#26304a'; target.fillRect(0, 0, 96, 80);
       });
     }
@@ -4043,6 +4064,8 @@ import {
         this.speakToPartner(action); this.renderMenu(); this.focusMenuAction(action);
       } else if (action === 'relieve') {
         this.relievePartner(); this.renderMenu(); this.focusMenuAction('praise');
+      } else if (action.startsWith('wear:')) {
+        const [, slot, id] = action.split(':'); if (wear(this.state, slot, id)) { this.renderMenu(); this.saveGame(false); this.focusMenuAction(action); }
       } else if (action.startsWith('technique:')) {
         toggleTechnique(this.state.companion.techniques, action.slice(10)); this.renderMenu(); this.saveGame(false); this.focusMenuAction(action);
       } else if (action === 'care-core') {
@@ -5794,7 +5817,7 @@ import {
 
       if (this.mode === 'ending' && this.state) {
         const form = FORMS[this.state.partner.formId]; const neighbours = this.state.recruited.map((id) => RESIDENTS[id]).filter(Boolean);
-        drawEpilogue(DOM.endingView.getContext('2d'), getCityPath(getDistrictBalance(this.state)), form, neighbours, motionScale ? this.elapsed : 0);
+        drawEpilogue(DOM.endingView.getContext('2d'), getCityPath(getDistrictBalance(this.state)), form, neighbours, motionScale ? this.elapsed : 0, getWorn(this.state, 'robe'));
       }
       if (this.evolution) drawEvolution(uiCtx, this.evolution, this.viewWindow.x + this.viewWindow.w / 2, this.getAccessibilitySettings().reducedMotion);
       if (this.flash > 0) {
@@ -6849,7 +6872,7 @@ import {
       const facing = this.state.player.facing;
       const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 74 : 0;
       drawShadow(ctx, x, y + 17, 12, 4.6, .36);
-      drawGuardian(ctx, x, y - height, facing, this.elapsed, this.launch ? 0 : this.walk);
+      drawGuardian(ctx, x, y - height, facing, this.elapsed, this.launch ? 0 : this.walk, getWorn(this.state, 'outfit') || undefined);
     }
 
     drawPartnerWorld(x, y) {
@@ -6866,7 +6889,7 @@ import {
       const pose = act && !this.launch ? getActPose(act.id, time) : null; const side = pose?.away ? -facing : facing; const foot = 34 * stageScale;
       if (pose && !this.mirrorPass) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, false); ctx.restore(); }
       ctx.save(); ctx.translate(x + (pose?.dx || 0) * facing, y - height + foot + (pose?.dy || 0)); ctx.rotate((pose?.turn || 0) * side); ctx.scale(girth * (pose?.sx || 1), pose?.sy || 1);
-      drawCreature(ctx, 0, -foot, stageScale, form.style, getCoat(form.color, p.ageDays), side, form.stage, still && pose ? 0 : this.elapsed, { mark: p.bond >= 85, walk: this.walk, attack: pose?.attack, closed: pose?.closed });
+      drawDressed(ctx, 0, -foot, stageScale, form.style, getCoat(form.color, p.ageDays), side, form.stage, still && pose ? 0 : this.elapsed, { mark: p.bond >= 85, walk: this.walk, attack: pose?.attack, closed: pose?.closed }, getWorn(this.state, 'robe'));
       ctx.restore();
       if (this.mirrorPass || this.launch) return;
       if (pose) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, true); ctx.restore(); }
@@ -6964,12 +6987,12 @@ import {
         paint();
       };
       ctx.save(); ctx.translate(128, 300); ctx.scale(2.35, 2.35);
-      drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0); ctx.restore();
+      drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0, getWorn(this.state, 'outfit') || undefined); ctx.restore();
       const helper = RESIDENTS[b.enemy.helper];
       if (helper) actor('helper', 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 300, 1.05, () => drawCreature(ctx, 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 1.05, helper.style, helper.color, 1, 1, this.elapsed, { attack: Math.sin(Math.PI * b.helperLunge) }));
       if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 74);
       if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 82);
-      actor('ally', allyX, allyY, 346, allyScale, () => drawCreature(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }));
+      actor('ally', allyX, allyY, 346, allyScale, () => drawDressed(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }, getWorn(this.state, 'robe')));
       actor('enemy', enemyX, enemyY, 344, enemyScale, () => drawCreature(ctx, enemyX, enemyY, enemyScale, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss, attack: Math.sin(Math.PI * clamp(b.enemyLunge * 1.3, 0, 1)), hurt: hitEnemy, pale: b.enemy.final, phaseTwo: b.enemy.phaseTwo }));
       this.renderBattleEffects(b, still);
 

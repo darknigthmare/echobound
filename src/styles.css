@@ -500,6 +500,11 @@ body:has(#trial:not(.hidden)) #toast { visibility: hidden; }
 @media (orientation: portrait) { body.in-battle #toast { top: calc(60px + env(safe-area-inset-top)); } }
 
 #guide-text { color: #b9f3c4; font-size: .64rem; }
+.robe-card { font: inherit; letter-spacing: normal; text-transform: none; cursor: pointer; }
+.robe-card[aria-pressed="true"] { --rim: var(--amber); box-shadow: 0 0 16px rgba(255,201,117,.28); }
+.robe-card.locked { cursor: not-allowed; opacity: 1; }
+.robe-card.locked canvas { filter: saturate(.25) brightness(.5); }
+.partner-guide h4 { margin: 14px 0 8px; color: var(--cyan); font-size: .66rem; letter-spacing: .08em; }
 .echo-card button { min-height: 32px; padding: 4px 6px; font-size: .54rem; }
 @media (pointer: coarse) { .echo-card button { min-height: 44px; } }
 @media (pointer: coarse), (max-width: 850px) {

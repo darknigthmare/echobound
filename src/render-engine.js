@@ -22,7 +22,7 @@ const LOOKS = Object.freeze({
   hive: { water: [.05, .26, .1], absorb: [2.5, .7, 1.9], glow: .34, sun: [.92, 1.06, .78], air: [.6, 1, .76], grade: [.96, 1.04, .97], fog: [.35, .54, .38] },
   fog: { water: [.045, .07, .11], absorb: [1.9, 1.5, 1.1], glow: .03, sun: [.8, .88, 1], air: [.74, .82, 1.02], grade: [.97, 1, 1.06], fog: [.56, .62, .76] },
   foundry: { water: [.03, .12, .11], absorb: [2.4, 1.2, 1.2], glow: .06, sun: [1.05, .88, .7], air: [.9, .78, .7], grade: [1.05, .99, .93], fog: [.44, .35, .29] },
-  void: { water: [.085, .035, .24], absorb: [1.6, 2.4, .6], glow: .42, sun: [.62, .55, 1], air: [.6, .5, 1], grade: [1, .96, 1.08], fog: [.26, .2, .5] },
+  void: { water: [.02, .075, .17], absorb: [2.2, 1.1, .7], glow: .2, sun: [1, .74, 1.05], air: [.62, .6, 1], grade: [1.04, 1, 1.02], fog: [.26, .2, .5] },
 });
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -299,7 +299,7 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
       u = use(programs.bloom); u.tex('uTex', bright.textures[0]); u.f('uRes', bloom.width, bloom.height); draw(bloom.buffer, bloom.width, bloom.height);
       u = use(programs.post); u.tex('uTex', scene.textures[0]); u.tex('uBloom', bloom.textures[0]);
       u.f('uRes', canvas.width, canvas.height); u.f('uTime', frame.time); u.f('uNight', frame.atmosphere.night); u.f('uContrast', frame.highContrast ? 1 : 0);
-      u.f('uHeat', frame.atmosphere.embers + (frame.theme === 'foundry' ? .5 : 0)); u.f('uExposure', frame.view === 'world' ? .8 : .95); u.v3('uGrade', frame.atmosphere.look.grade);
+      u.f('uHeat', frame.atmosphere.embers + (frame.theme === 'foundry' ? .5 : 0)); u.f('uExposure', (frame.view === 'world' ? .92 : 1.12) + frame.atmosphere.night * .5); u.v3('uGrade', frame.atmosphere.look.grade);
       draw(null, canvas.width, canvas.height);
     },
   };

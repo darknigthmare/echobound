@@ -66,6 +66,10 @@ Quatre intrus se relaient : Rôdeur (sans particularité), Voleuse (rapide, frag
 
 Quatorze couples d'habitants ont une histoire en trois épisodes (`src/friendships.js`). Écoute-les lors de leurs rencontres, un épisode par jour et par couple. Le troisième scelle l'amitié : 40 crédits, un cœur au-dessus de leurs conversations et un souvenir dans l'épilogue.
 
+## Garde-robe
+
+Seize robes pour le partenaire et huit tenues pour le Gardien (`src/wardrobe.js`), dans Console du Lien → Partenaire. Chacune s'ouvre avec un succès. Elles ne changent aucune aptitude. Seule la pièce portée est sauvegardée (`companion.wardrobe`), vide pour les anciennes parties. Test : `tests/wardrobe.test.mjs`.
+
 ## Épilogues
 
 La fin suit les quartiers choisis (`src/epilogues.js`) : **La Cité qui veille** (refuge), **La Cité qui appelle** (essor), **La Cité aux deux portes** (équilibre), ou la fin d'origine avec moins de trois choix. Elle a son texte et son image, et cite deux amitiés.

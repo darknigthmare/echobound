@@ -1,6 +1,6 @@
 /* ECHObound — service worker versionné et autonome. */
 const CACHE_PREFIX = 'echobound-';
-const CACHE_VERSION = '2.0.0-pwa.13';
+const CACHE_VERSION = '2.0.0-pwa.14';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_PATHS = Object.freeze([
@@ -36,6 +36,7 @@ const PRECACHE_PATHS = Object.freeze([
   './src/city-events.js',
   './src/evolution-scene.js',
   './src/friendships.js',
+  './src/wardrobe.js',
   './src/epilogues.js',
   './src/companion-life.js',
   './src/companion-art.js',
