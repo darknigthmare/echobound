@@ -70,6 +70,10 @@ Quatorze couples d'habitants ont une histoire en trois épisodes (`src/friendshi
 
 Seize robes pour le partenaire et huit tenues pour le Gardien (`src/wardrobe.js`), dans Console du Lien → Partenaire. Chacune s'ouvre avec un succès. Elles ne changent aucune aptitude. Seule la pièce portée est sauvegardée (`companion.wardrobe`), vide pour les anciennes parties. Test : `tests/wardrobe.test.mjs`.
 
+### Habits de fête
+
+Pendant la Fête des Lanternes, les douze habitants portent chacun un habit et une parure (`FESTIVE`, `src/wardrobe.js`), en ville comme chez eux.
+
 ## Épilogues
 
 La fin suit les quartiers choisis (`src/epilogues.js`) : **La Cité qui veille** (refuge), **La Cité qui appelle** (essor), **La Cité aux deux portes** (équilibre), ou la fin d'origine avec moins de trois choix. Elle a son texte et son image, et cite deux amitiés.

@@ -87,7 +87,7 @@ const STREAMS = Object.freeze({
   hive_heart_nursery: [stream([[-20, 470], [200, 380], [480, 360], [700, 400], [980, 330]], 14)],
   hive_symbiotic_core: [stream([[120, -10], [330, 220], [480, 290], [630, 220], [840, -10]], 14), stream([[480, 290], [470, 400], [520, 560]], 17)],
   fog_drowned_nave: [stream([[-20, 250], [300, 285], [480, 250], [660, 285], [980, 250]], 34)],
-  void: [stream([[-20, 420], [240, 390], [480, 430], [720, 390], [980, 420]], 24)],
+  void: [stream([[-20, 318], [110, 340], [210, 402], [300, 418]], 19), stream([[980, 318], [850, 340], [750, 402], [660, 418]], 19)],
 });
 
 const clamp01 = (value) => Math.max(0, Math.min(1, value));
@@ -143,7 +143,7 @@ function fallbackStream(map) {
 }
 
 export function getStreams(map) {
-  return STREAMS[map.id] || STREAMS[map.theme === 'void' ? 'void' : ''] || fallbackStream(map);
+  return STREAMS[map.id] || STREAMS[map.theme] || fallbackStream(map);
 }
 
 function structureHeight(shape, u, v, distance, edge) {
@@ -208,7 +208,7 @@ export function buildTerrainField(map, buildings = []) {
       const offset = (row * cols + col) * 2;
       base[offset] = .05 + noise(x * .011 + 3, y * .014 + 7) * .07 - smoothstep(18, -8, distance) * .05;
       // Creux humides : flaques permanentes que la pluie élargit dans le shader.
-      base[offset + 1] = Math.max(water, smoothstep(.79, .9, noise(x * .019 + 40, y * .026 + 11)) * .42);
+      base[offset + 1] = map.theme === 'void' ? water : Math.max(water, smoothstep(.79, .9, noise(x * .019 + 40, y * .026 + 11)) * .42);
     }
   }
   for (let py = 0; py < height; py += 1) {

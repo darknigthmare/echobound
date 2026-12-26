@@ -70,8 +70,15 @@ M ground(vec2 p){
     m.c = mix(vec3(.085, .088, .1), vec3(.17, .165, .165), id * .6 + f * .3); m.c = mix(m.c, vec3(.17, .082, .045), rust * .5); m.c *= (.45 + .55 * t) * (1. - grate * .55); m.c += rivet * .05;
     m.r = mix(.34, .85, rust); m.h = t + rivet - grate * .7 + f * .25; m.e = grate * step(.93, id) * .35;
   } else {
-    vec3 v = vor(p / 66. + n * .6); vec3 v2 = vor(p / 23.); m.c = mix(mix(vec3(.016, .02, .045), vec3(.075, .07, .15), v.y * .6 + n * .5), vec3(.02, .085, .11), smoothstep(.56, .74, n) * .6) * (.6 + .4 * smoothstep(0., .1, v2.x));
-    m.r = .16 + v2.y * .2; m.h = smoothstep(0., .08, v.x) + v.y * .8; m.e = smoothstep(.045, .0, v.x) * .55;
+    // Néant : dalles de marbre brisées sur un verre noir ; dessous, l'abîme (voir SCENE).
+    vec2 q = (p - vec2(480., 0.)) / vec2(1., .64); float seal = length(q - vec2(0., 208.)), hub = length(q - vec2(0., 640.)), wl = length(vec2(abs(q.x) - 182., q.y - 392.));
+    float d = min(min(seal - 168., hub - 126.), min(wl - 88., max(abs(q.x) - 44., abs(q.y - 420.) - 340.))); d = min(d, abs(length(q - vec2(0., 392.)) - 268.) - 25.);
+    vec3 v = vor(p / vec2(38., 27.)); float slab = smoothstep(3., -3., d + (v.y - .35) * 46. + (n - .5) * 30.); float joint = smoothstep(.02, .1, v.x);
+    float vein = smoothstep(.035, .0, abs(texture(uNoise, p / 210. + f * .05).r - .5)) + .6 * smoothstep(.03, .0, abs(texture(uNoise, p / 120. + .3).a - .47));
+    float gold = min(min(abs(seal - 150.), abs(seal - 96.)), min(min(abs(hub - 108.), abs(wl - 72.)), abs(abs(q.x) - 34.) + step(seal, 150.) * 99. + step(hub, 108.) * 99.)); float star = abs(fract(atan(q.y - 208., q.x) * 8. / 6.28318) - .5) * seal * .4; gold = min(gold, max(star, abs(seal - 123.) - 24.));
+    float inlay = smoothstep(2.2, .8, gold) * slab * joint;
+    vec3 marble = mix(vec3(.5, .47, .5), vec3(.92, .87, .84), v.y * .5 + f * .5) * (.35 + .65 * joint); marble = mix(marble, vec3(.3, .22, .46), sat(vein) * .6); marble = mix(marble, vec3(.75, .47, .16), inlay);
+    vec3 glass = mix(vec3(.004, .006, .018), vec3(.012, .012, .04), n); m.c = mix(glass, marble, slab); m.r = mix(.04, mix(.3, .5, f), slab); m.h = slab * (1.6 + v.y * .9 + joint * .8) + f * .2 * slab; m.e = inlay * .5;
   }
   return m;
 }
@@ -82,7 +89,7 @@ M rock(vec2 p){
   else if (uTheme == 2){ m.c = mix(vec3(.07, .12, .06), vec3(.2, .27, .11), n + strata * .2); m.c = mix(m.c, vec3(.3, .17, .21), smoothstep(.55, .75, f)); m.r = .55; m.e = smoothstep(.62, .7, f) * .12; }
   else if (uTheme == 3){ m.c = mix(vec3(.19, .205, .26), vec3(.42, .44, .51), n * .7 + f * .4); m.r = .7; }
   else if (uTheme == 4){ m.c = mix(vec3(.13, .125, .12), vec3(.32, .27, .21), n * .7 + v.y * .3); m.c = mix(m.c, vec3(.3, .125, .05), smoothstep(.5, .7, f + n * .2)); m.r = .42; }
-  else if (uTheme == 5){ m.c = mix(vec3(.05, .04, .1), vec3(.17, .13, .3), v.y); m.r = .2; m.e = smoothstep(.05, 0., v.x) * .5; }
+  else if (uTheme == 5){ m.c = mix(vec3(.46, .43, .47), vec3(.88, .83, .81), n * .6 + v.y * .4); m.c = mix(m.c, vec3(.7, .43, .15), smoothstep(.05, .0, v.x) * .8); m.r = .36; m.e = smoothstep(.04, 0., v.x) * .3; }
   else { m.c = mix(vec3(.15, .17, .22), vec3(.32, .34, .4), n + v.y * .2); m.r = .6; }
   m.c *= .55 + .45 * smoothstep(0., .14, v.x); m.h = smoothstep(0., .2, v.x) + f; return m;
 }
@@ -169,8 +176,16 @@ void main(){
   vec3 lit = uAmbient * (.72 + .28 * n.z) + uSunColor * nl * sun + lights(g, h, n, .25); lit *= 1. - touch * .3; vec3 col = alb * lit; col += alb * uSunColor * vec3(.35, .75, .2) * (uTheme == 2 ? .22 : 0.) * sat(1. - n.z + .25) * sun;
   float sp = pow(sat(dot(n, Hs)), mix(120., 8., rough)) * (1. - rough) * 1.4; col += uSunColor * sp * sun; col += skyAt(g, n.xy * .5) * wet * flat_ * .12 * (1. - rough);
   float gloss = sat((.34 - rough) * 4.) * flat_ * open; if (gloss > .01){ vec4 mr = texture(uMirror, cam(p + n.xy * 14.)); col = mix(col, mr.rgb * mr.rgb * (uAmbient * 1.4 + uSunColor * .6 + .12), mr.a * gloss * .42); col += skyAt(g, n.xy * .7) * gloss * .1; }
-  vec3 warm = uTheme == 0 ? mix(uAccent, vec3(1., .69, .34), step(1.5, b2.a)) : uAccent; col += warm * b2.b * (step(1.5, b2.a) > .5 ? .12 + 1.5 * uNight : .22 + .75 * uNight) * (.86 + .14 * sin(uTime * 1.6 + g.x * .05));
+  vec3 warm = uTheme == 0 ? mix(uAccent, vec3(1., .69, .34), step(1.5, b2.a)) : uTheme == 5 ? vec3(1., .66, .26) : uAccent; col += warm * b2.b * (step(1.5, b2.a) > .5 ? .12 + 1.5 * uNight : .22 + .75 * uNight) * (.86 + .14 * sin(uTime * 1.6 + g.x * .05));
 
+  // Néant : sous le verre, un abîme à trois profondeurs qui glisse avec la caméra.
+  if (uTheme == 5){ float glass = smoothstep(.12, .06, b0.a) * open * step(b2.a, .4); if (glass > .01){
+    vec2 c0 = uCam.xy + W * uCam.z * .5; vec2 a = g - c0 * .55 + uTime * vec2(.9, .3); vec3 deep = vec3(.004, .006, .02);
+    float n1 = texture(uNoise, a / 760.).r, n2 = texture(uNoise, a / 430. + n1 * .22).a, n3 = texture(uNoise, a / 1250. + .4).r;
+    deep += vec3(.34, .05, .3) * smoothstep(.45, .8, n1) * n2 + vec3(.02, .2, .32) * smoothstep(.42, .78, n3) * (.4 + n2) + vec3(.55, .25, .07) * pow(sat(n1 * n3 * 2.1 - .34), 2.) * 2.2;
+    for (int k = 0; k < 3; k++){ float z = 13. + float(k) * 9.; vec2 q = (g - c0 * (.62 - float(k) * .18)) / z; vec2 i = floor(q); vec2 r = hash2(i + float(k) * 7.); float on = step(.72, hash1(i + 3.1 * float(k))); float tw = .55 + .45 * sin(uTime * (1. + r.x * 2.) + r.y * 40.); deep += mix(vec3(.7, .8, 1.4), vec3(1.5, 1., .7), r.x) * on * tw * smoothstep(.09, .0, length(fract(q) - .2 - r * .6)) * (.7 + float(k) * .5); }
+    vec2 o = (g - c0 * .4 - vec2(270., 150.)) / vec2(1., .5); float hr = length(o); float ha = atan(o.y, o.x) + uTime * .02; float gaps = smoothstep(.1, .24, abs(fract(ha * 1.432) - .5)); deep += vec3(1.1, .85, .6) * smoothstep(9., 2., abs(hr - 230.)) * gaps * .35 + vec3(.5, .4, .9) * smoothstep(5., .5, abs(hr - 268.)) * .22;
+    col = col * .5 + deep * glass + skyAt(g, n.xy) * .03; } }
   // Eau : réfraction, absorption, caustiques, reflets réels, écume et ondes simulées.
   float puddle = smoothstep(.67 - uWet * .04, .73, texture(uNoise, g / 370. + .21).r) * smoothstep(.35, .9, uWet) * .3 * flat_ * step(b2.a, .3) * open; float w = max(b2.r, puddle);
   if (w > .015 && b2.g < .05){
@@ -185,6 +200,7 @@ void main(){
     vec4 mi = texture(uMirror, cam(p + wn * 15.)); refl = refl * (1. - mi.a * .85) + mi.rgb * mi.rgb * (uAmbient * 1.3 + uSunColor * .7 + .25) * mi.a;
     float fr = .1 + .74 * pow(1. - sat(dot(N, V)), 3.) + dep * .24 + mi.a * .3; fr *= smoothstep(.015, .12, w); vec3 wc = mix(under, refl, sat(fr));
     wc += uSunColor * pow(sat(dot(N, normalize(vec3(uSun.x * .22 + .06, -.27, 1.)))), 900.) * 3. * sun; float swell = texture(uNoise, g / vec2(210., 84.) + vec2(uTime * .011, uTime * .006) + wn * .25).r - texture(uNoise, g / vec2(150., 66.) - vec2(uTime * .009, -uTime * .005)).a; float crestL = pow(sat(1. - abs(swell) * 5.), 9.) * smoothstep(.3, .8, w) * smoothstep(.45, .62, texture(uNoise, g / 96. + fl / 160.).b) * .55; wc += (uSkyLow * .32 + uSunColor * .22 * sun) * crestL * (.45 + .55 * dep); for (int i = 0; i < uLightCount; i++){ vec3 d = vec3(uLights[i].xy - g, 46.); float at = sat(1. - length(d.xy) / (uLights[i].w * 1.25)); vec3 hv = normalize(normalize(d) + V); wc += uLightColor[i] * pow(sat(dot(N, hv)), 90.) * at * 1.5; }
+    if (uTheme == 5) wc = wc * .5 + mix(vec3(.05, .3, .5), vec3(.55, .95, 1.15), sat(ca * .55 + crestL + a.x + .12)) * (.45 + .5 * dep); // coulée de lumière
     float edge = smoothstep(.02, .06, b2.r) * smoothstep(.2, .07, b2.r); float fo = texture(uNoise, (g + fl * .7 + wn * 20.) / 46.).g; float foam = edge * smoothstep(.4, .2, fo + .1 * sin(uTime * 1.4 + g.x * .06)) + smoothstep(.35, 1.1, abs(r0)) * .5;
     wc = mix(wc, (uAmbient * 1.35 + uSunColor * sun * .9 + lights(g, 0., N, .8)) * vec3(.82, .92, .95), sat(foam) * .5 * (uTheme == 5 ? .3 : 1.)); col = mix(col, wc, smoothstep(.015, .07, w));
   }

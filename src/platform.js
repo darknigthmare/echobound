@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const PLATFORM_VERSION = '2.0.0-pwa.14';
+  const PLATFORM_VERSION = '2.0.0-pwa.15';
   const root = document.documentElement;
   let deferredInstallPrompt = null;
   let registration = null;
