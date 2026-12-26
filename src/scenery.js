@@ -12,10 +12,13 @@ const FLORA = Object.freeze({
   hive: [['fern', 7], ['glowbulb', 4], ['tendril', 3, true], ['grass', 4], ['toadstool', 3]],
   fog: [['reed', 6], ['candles', 3], ['grave', 2, true], ['pebble', 3], ['paleflower', 2]],
   foundry: [['pebble', 2], ['scrap', 5], ['standpipe', 3, true], ['worklamp', 2.4, true], ['cable', 3]],
-  void: [['shard', 6], ['pebble', 2]],
+  void: [['shard', 3], ['rubble', 4], ['column', 2, true], ['lostlamp', 1.6], ['lostdoor', .9], ['mirror', 1.2]],
 });
-export const SCENERY_LIGHTS = Object.freeze({ streetlamp: ['#ffd9a0', 92], worklamp: ['#ffb45c', 88], candles: ['#ffcf8a', 54], glowbulb: ['#b6ff9d', 46] });
-const DENSITY = Object.freeze({ city: 70, wastes: 105, hive: 120, fog: 95, foundry: 80, void: 40 });
+export const SCENERY_LIGHTS = Object.freeze({ streetlamp: ['#ffd9a0', 92], worklamp: ['#ffb45c', 88], candles: ['#ffcf8a', 54], glowbulb: ['#b6ff9d', 46], lostlamp: ['#ffd9a0', 84] });
+const DENSITY = Object.freeze({ city: 70, wastes: 105, hive: 120, fog: 95, foundry: 80, void: 46 });
+
+/** Vestiges uniques : jamais deux semblables côte à côte. */
+const LONE = new Set(['lostlamp', 'lostdoor', 'mirror']);
 
 const rectDistance = (x, y, rect) => Math.hypot(Math.max(rect.x - x, 0, x - rect.x - rect.w), Math.max(rect.y - y, 0, y - rect.y - rect.h));
 
@@ -35,6 +38,7 @@ export function buildScenery(map, { obstacles = [], clear = [], waterAt = () => 
     if (gap < (wall ? 9 : 5) || wall && gap > 26 && edge > 26) continue;
     if (clear.some((point) => Math.hypot(point.x - x, point.y - y) < (point.range || 34)) || waterAt(x, y) > (kind === 'reed' || kind === 'fern' ? .5 : .12)) continue;
     if (props.some((prop) => Math.hypot(prop.x - x, prop.y - y) < (wall ? 46 : 9))) continue;
+    if (LONE.has(kind) && props.some((prop) => Math.hypot(prop.x - x, prop.y - y) < (prop.kind === kind ? 170 : LONE.has(prop.kind) ? 48 : 0))) continue;
     props.push({ kind, x, y, size: .75 + random() * .6, seed: random(), flip: random() < .5 ? -1 : 1 });
   }
   return props.sort((a, b) => a.y - b.y);
@@ -79,14 +83,25 @@ export function drawProp(ctx, prop, accent, t, bend, night) {
     halo(0, -height - 3, 19, color, .12 + .5 * night); if (work) box(-6, -height - 6, 12, 7, '#ffd493', '#e98a3a'); else { fade(ctx, -height - 9, -height, '#fff3d2', color); ctx.beginPath(); ctx.moveTo(-3, -height); ctx.lineTo(-4.4, -height - 7); ctx.lineTo(4.4, -height - 7); ctx.lineTo(3, -height); ctx.fill(); } ctx.fillStyle = '#1c2233'; ctx.beginPath(); ctx.moveTo(-6, -height - 6.5); ctx.lineTo(0, -height - 11); ctx.lineTo(6, -height - 6.5); ctx.fill();
   } else if (kind === 'planter') { box(-10, -7, 20, 7, '#9aa4ba', '#3a435a'); for (let k = -2; k < 3; k += 1) { ctx.fillStyle = k % 2 ? '#5d9c78' : '#437d68'; ctx.beginPath(); ctx.arc(k * 4 + sway * .2, -10 - (2 - Math.abs(k)) * 2, 4.6, 0, TAU); ctx.fill(); } ctx.fillStyle = accent; for (const k of [-6, 0, 6]) { ctx.beginPath(); ctx.arc(k, -13, 1.3, 0, TAU); ctx.fill(); } }
   else if (kind === 'crate') { box(-8, -13, 16, 13, '#b98d62', '#553c39'); ctx.strokeStyle = 'rgba(38,24,28,.65)'; ctx.lineWidth = 1.2; ctx.strokeRect(-7, -12, 14, 11); ctx.beginPath(); ctx.moveTo(-7, -12); ctx.lineTo(7, -1); ctx.stroke(); }
+  else if (kind === 'rubble') { stone(-3, -3, 8, 4.6, '#f3efe8', '#7b7796'); stone(6, -1.4, 4.4, 2.8, '#dcd8e2', '#5f5b7c'); ctx.strokeStyle = '#d9a94f'; ctx.lineWidth = .9; ctx.beginPath(); ctx.moveTo(-8, -3); ctx.lineTo(-3, -5); ctx.lineTo(1, -2); ctx.stroke(); }
+  else if (kind === 'column') {
+    const tall = 24 + seed * 16; box(-8, -4, 16, 4, '#f3efe8', '#8d89a6'); box(-5.4, -tall, 10.8, tall - 4, '#ece8ea', '#777394'); ctx.strokeStyle = 'rgba(70,62,110,.45)'; ctx.lineWidth = 1; for (const x of [-3, 0, 3]) { ctx.beginPath(); ctx.moveTo(x, -tall + 2); ctx.lineTo(x, -5); ctx.stroke(); }
+    fade(ctx, -tall - 5, -tall + 3, '#ffffff', '#a5a1ba'); ctx.beginPath(); ctx.moveTo(-6, -tall + 3); ctx.lineTo(-4, -tall - 4); ctx.lineTo(0, -tall); ctx.lineTo(4, -tall - 6); ctx.lineTo(6, -tall + 3); ctx.fill(); box(-6.6, -tall * .5, 13.2, 1.8, '#f0c878', '#a8743a');
+  } else if (kind === 'lostlamp') {
+    // Un lampadaire de Nox Arca, arraché avec son pavé.
+    const y = -7 + Math.sin(t * .9 + seed * 9) * 2.4; ctx.translate(0, y); ctx.rotate((seed - .5) * .34); stone(0, 1, 9, 4.4, '#8f9ab0', '#343a52'); box(-1.3, -27, 2.6, 27, '#8a95ad', '#252b3b'); halo(0, -30, 24, '#ffd9a0', .3 + .4 * night); fade(ctx, -36, -27, '#fff3d2', '#ffd9a0'); ctx.beginPath(); ctx.moveTo(-3, -27); ctx.lineTo(-4.4, -34); ctx.lineTo(4.4, -34); ctx.lineTo(3, -27); ctx.fill(); box(-5.4, -36, 10.8, 2.4, '#6b7590', '#2a3144');
+  } else if (kind === 'lostdoor') {
+    // Une porte sans maison : la lumière d'un foyer passe encore dessous.
+    const y = -5 + Math.sin(t * .7 + seed * 7) * 2; ctx.translate(0, y); ctx.rotate((seed - .5) * .2); halo(0, -14, 26, '#ffc27a', .3); box(-11, -33, 22, 33, '#a9784e', '#4b3034'); box(-8, -30, 16, 30, '#4f8fa8', '#234258'); ctx.fillStyle = '#ffe2a8'; ctx.fillRect(-5, -26, 10, 8); ctx.fillRect(-8, -1.6, 16, 1.6); ctx.fillStyle = '#f0c878'; ctx.beginPath(); ctx.arc(5, -13, 1.2, 0, TAU); ctx.fill(); stone(0, 1.5, 13, 3.4, '#8f9ab0', '#343a52');
+  } else if (kind === 'mirror') { halo(0, -14, 20, '#9fd8ff', .22); ctx.save(); ctx.rotate((seed - .5) * .4); fade(ctx, -30, 0, '#f4fbff', '#3a4a8a'); ctx.beginPath(); ctx.moveTo(-6, 0); ctx.lineTo(-8, -20); ctx.lineTo(-1, -31); ctx.lineTo(7, -22); ctx.lineTo(5, 0); ctx.fill(); ctx.strokeStyle = '#f0c878'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-4, -8); ctx.lineTo(2, -24); ctx.moveTo(0, -5); ctx.lineTo(4, -16); ctx.stroke(); ctx.restore(); }
   else if (kind === 'candles') { halo(0, -9, 15, '#ffcf8a', .2 + .35 * night); for (const [x, h] of [[-4, 6], [0, 10], [4, 4]]) { box(x - 1.4, -h, 2.8, h, '#fff4dd', '#a18f8c'); ctx.fillStyle = '#ffb347'; ctx.beginPath(); ctx.ellipse(x, -h - 2.2, 1.1, 2.4 * flicker, 0, 0, TAU); ctx.fill(); } }
   else if (kind === 'grave') { fade(ctx, -21, 0, '#b8c0d0', '#454d62'); ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(-8, -13); ctx.quadraticCurveTo(0, -25, 8, -13); ctx.lineTo(8, 0); ctx.fill(); ctx.strokeStyle = 'rgba(35,40,58,.6)'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(0, -6); ctx.moveTo(-3, -12); ctx.lineTo(3, -12); ctx.stroke(); }
   else { const y = -10 + Math.sin(t * 1.3 + seed * 9) * 3; halo(0, y, 14, accent, .3); fade(ctx, y - 9, y + 9, '#ffffff', accent); ctx.beginPath(); ctx.moveTo(0, y - 9); ctx.lineTo(4, y); ctx.lineTo(1, y + 9); ctx.lineTo(-4, y + 1); ctx.fill(); }
   ctx.restore();
 }
 
-const RIGID = new Set(['pebble', 'ribs', 'sign', 'scrap', 'cable', 'standpipe', 'streetlamp', 'worklamp', 'crate', 'planter', 'grave']);
-const FLAMES = new Set(['candles']);
+const RIGID = new Set(['pebble', 'ribs', 'sign', 'scrap', 'cable', 'standpipe', 'streetlamp', 'worklamp', 'crate', 'planter', 'grave', 'rubble', 'column', 'mirror']);
+const FLAMES = new Set(['candles', 'lostlamp', 'lostdoor']);
 const SPRITE = { unit: 80, ground: 58, density: 3 };
 const sprites = new Map();
 

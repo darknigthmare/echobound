@@ -36,3 +36,22 @@ Le test d’équilibrage de NOCTE utilise des graines fixes. Le bonus météo d�
 - Safari et Firefox.
 
 Hors du lot : réseau, coopération, échanges entre joueurs, et expéditions à défi proposées par l’audit de référence.
+
+## Matières, lumière et air (pwa.14)
+
+- **Relief** : normales à deux échelles, tirées des hauteurs et d'un bruit procédural ; occlusion ambiante et cavités gravées à l'arrivée dans un lieu.
+- **Ombres** : directionnelles, avec une pénombre qui s'élargit avec la distance. Les silhouettes projettent la leur.
+- **Créatures** : volume lu dans la peinture, diffusion sous la surface, parties fines translucides, liseré de Fresnel, dessous assombri.
+- **Eau et sols lisses** : réflexion plane des silhouettes, Fresnel, absorption, caustiques cellulaires.
+- **Air** : trois tranches de brume en volume, ombrées par le relief, traversées de rayons et éclairées par les lampes (Haute et Ultra seulement).
+- **Image** : courbe ACES complète (matrices RRT/ODT), halo des surfaces émissives, netteté locale.
+
+Coût mesuré en rendu logiciel : environ 30 % de plus par image en Haute. Le régulateur existant baisse la résolution si l'appareil peine.
+
+## Créatures, bâtiments et Néant (pwa.15)
+
+- **Créatures** (`src/creature-art.js`) : un grain par matière (fourrure, plumes, écailles, pierre, chitine, étoffe, métal, marbre), des mèches et des griffes, un regard avec iris, pupille et paupière.
+- **Bâtiments** (`src/building-art.js`) : une entrée, une enseigne et une lanterne par service ; fumée à la Forge, au Foyer et au Bazar. Ouvrir un service montre sa pièce, avec son habitant, le Gardien et le partenaire. La fenêtre suit l'heure. Ces pièces se regardent, elles ne se parcourent pas.
+- **Néant** : dalles de marbre à filets d'or sur un verre noir, abîme étoilé à trois profondeurs, vestiges de Nox Arca. Toute la surface reste praticable.
+
+Avec douze habitants costumés, le dessin des silhouettes prend environ 14 ms par image en rendu logiciel, contre 5 avant. Sans fête : environ 7,5. Les façades détaillées demandent le rendu avancé ; l'image classique garde les anciennes. Test : `tests/building-art.test.mjs`.

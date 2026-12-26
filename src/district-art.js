@@ -44,7 +44,7 @@ const PROPS = {
 };
 export const DISTRICT_PROPS = Object.freeze(Object.keys(PROPS));
 
-function brush(ctx, color, t) {
+export function makePropBrush(ctx, color, t) {
   const fill = (tone, top, bottom) => { const g = ctx.createLinearGradient(0, top, 0, bottom); g.addColorStop(0, mixColor(tone, '#ffffff', .34)); g.addColorStop(1, mixColor(tone, '#141a2c', .42)); ctx.fillStyle = g; ctx.fill(); };
   const shape = (points, tone) => { ctx.beginPath(); points.forEach(([x, y]) => ctx.lineTo(x, y)); ctx.closePath(); const ys = points.map(([, y]) => y); fill(tone, Math.min(...ys), Math.max(...ys)); };
   const box = (x, y, w, h, tone) => shape([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], tone);
@@ -64,7 +64,7 @@ function brush(ctx, color, t) {
 export function drawProp(ctx, prop, x, y, color, t) {
   ctx.save(); ctx.translate(x, y); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   ctx.fillStyle = 'rgba(4,7,14,.34)'; ctx.beginPath(); ctx.ellipse(0, 1, 23, 6, 0, 0, TAU); ctx.fill();
-  PROPS[prop](brush(ctx, color, t)); ctx.restore();
+  PROPS[prop](makePropBrush(ctx, color, t)); ctx.restore();
 }
 
 /** `side` habille la façade : lierre fleuri pour un refuge, fanions pour l'essor. */
@@ -82,6 +82,6 @@ export function drawDistrict(ctx, { x, y, w, h, color, decor = { x: x + w + 6, y
   }
   ctx.translate(decor.x, decor.y);
   ctx.fillStyle = 'rgba(4,7,14,.34)'; ctx.beginPath(); ctx.ellipse(0, 1, 23, 6, 0, 0, TAU); ctx.fill();
-  PROPS[prop](brush(ctx, color, t));
+  PROPS[prop](makePropBrush(ctx, color, t));
   ctx.restore();
 }

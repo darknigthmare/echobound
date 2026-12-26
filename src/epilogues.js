@@ -1,5 +1,6 @@
 /* Épilogues : la fin suit les quartiers choisis et les amitiés écoutées. Rien ici ne modifie la partie. */
 import { drawCreature, mixColor } from './creature-art.js';
+import { drawDressed } from './wardrobe.js';
 import { drawProp } from './district-art.js';
 
 export const EPILOGUES = Object.freeze({
@@ -19,7 +20,7 @@ export function getCityPath({ refuge, essor }) {
 }
 
 /** Vignette 1200 × 300 : la rue choisie, le Cœur, le partenaire et les habitants. */
-export function drawEpilogue(ctx, path, partner, residents, t) {
+export function drawEpilogue(ctx, path, partner, residents, t, worn = null) {
   const { color, props } = EPILOGUES[path];
   const sky = ctx.createLinearGradient(0, 0, 0, 300); sky.addColorStop(0, '#0b1024'); sky.addColorStop(.72, mixColor('#1c2547', color, .38)); sky.addColorStop(1, '#0a0d1a');
   ctx.fillStyle = sky; ctx.fillRect(0, 0, 1200, 300);
@@ -34,5 +35,5 @@ export function drawEpilogue(ctx, path, partner, residents, t) {
   ctx.fillStyle = '#10172c'; ctx.fillRect(0, 226, 1200, 74);
   props.forEach((prop, index) => { ctx.save(); ctx.translate([92, 330, 850, 1100][index], 250); ctx.scale(1.9, 1.9); drawProp(ctx, prop, 0, 0, color, t); ctx.restore(); });
   residents.forEach(({ style, color: tone }, index) => { const x = 60 + index * (1080 / Math.max(1, residents.length - 1)); if (Math.abs(x - 600) > 70) drawCreature(ctx, x, 262 + (index % 2) * 7, .62, style, tone, x < 600 ? 1 : -1, 1, t); });
-  drawCreature(ctx, 600, 232, 1.15, partner.style, partner.color, 1, partner.stage, t, { mark: true });
+  drawDressed(ctx, 600, 232, 1.15, partner.style, partner.color, 1, partner.stage, t, { mark: true }, worn);
 }

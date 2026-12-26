@@ -131,6 +131,8 @@ import { drawDistrict, drawProp } from './district-art.js';
 import { EVENT_IDS, EVENT_SPOT, HELPERS, MARKET_LOT, finishEvent, getCityEvent, getPrice, getVolunteers } from './city-events.js';
 import { FRIENDSHIPS, FRIENDSHIP_IDS, FRIENDSHIP_REWARD, getFriendshipId, getFriendships, hasFriend, hearMeeting, isFriendship } from './friendships.js';
 import { EPILOGUES, drawEpilogue, getCityPath } from './epilogues.js';
+import { FESTIVE, OUTFITS, ROBES, drawDressed, getWorn, wear } from './wardrobe.js';
+import { drawFrontage, drawInterior } from './building-art.js';
 import { getRoutine, stepWalkers } from './city-routine.js';
 import { drawEvolution } from './evolution-scene.js';
 import { ACT_SECONDS, IDLE_DELAY, chooseIdleAct, drawActProps, drawSnooze, getActPose } from './partner-acts.js';
@@ -333,6 +335,7 @@ import {
     serviceTitle: document.getElementById('service-title'),
     serviceDescription: document.getElementById('service-description'),
     serviceContent: document.getElementById('service-content'),
+    serviceRoom: document.getElementById('service-room'),
     battleUi: document.getElementById('battle-ui'),
     battleLog: document.getElementById('battle-log'),
     battleAllyName: document.getElementById('battle-ally-name'),
@@ -651,8 +654,8 @@ import {
       spawn: { x: 480, y: 475 },
       exit: { x: 430, y: 493, w: 100, h: 35, target: 'city', targetX: 805, targetY: 445, label: 'Retour à Nox Arca' },
       obstacles: [
-        { x: 190, y: 145, w: 145, h: 50 }, { x: 625, y: 145, w: 145, h: 50 },
-        { x: 350, y: 300, w: 260, h: 42 },
+        { x: 190, y: 145, w: 145, h: 50, kind: 'collapsed-arcade' }, { x: 625, y: 145, w: 145, h: 50, kind: 'collapsed-arcade' },
+        { x: 350, y: 300, w: 260, h: 42, kind: 'altar' },
       ],
       patrols: [
         { id: 'v_echo_1', name: 'Écho Inversé', x: 300, y: 250, style: 'mystic', color: '#7c6bd8', level: 9 },
@@ -3285,7 +3288,7 @@ import {
       }
       if (unlocked.length && showToast) {
         const first = unlocked[0];
-        const suffix = unlocked.length > 1 ? ` +${unlocked.length - 1} autre(s)` : '';
+        const suffix = `${unlocked.length > 1 ? ` +${unlocked.length - 1} autre(s)` : ''}${unlocked.some(({ id }) => [ROBES, OUTFITS].some((set) => Object.values(set).some(({ unlock }) => unlock === id))) ? ' · nouvelle apparence' : ''}`;
         this.toast(`Succès : ${first.name}${suffix} · +${unlocked.length * 25} crédits`, 4200);
         this.audio.play('recruit');
       }
@@ -3644,9 +3647,28 @@ import {
         </div>
         ${this.renderPartnerLife()}
         ${this.renderPartnerCare()}
+        ${this.renderWardrobe()}
         ${this.renderRepertoire()}
         ${this.renderEvolutionGuide()}
       `;
+      this.paintPortraits();
+    }
+
+    renderWardrobe() {
+      const form = FORMS[this.state.partner.formId]; const { achievements, companion: { wardrobe } } = this.state;
+      const shelf = (slot, set, title, plain, data) => {
+        const card = (id, piece) => {
+          const open = !piece || achievements.includes(piece.unlock); const worn = open && (wardrobe[slot] || '') === id;
+          const goal = ACHIEVEMENTS.find((achievement) => achievement.id === piece?.unlock);
+          return `<button class="echo-card robe-card ${open ? '' : 'locked'}" data-menu-action="wear:${slot}:${id}" aria-pressed="${worn}" ${open ? '' : 'disabled'}><canvas width="192" height="160" ${data} data-${slot}="${id}" aria-hidden="true"></canvas><strong>${piece ? piece.name : plain}</strong><small>${open ? piece?.text || (slot === 'robe' ? 'La couleur de sa forme, sans parure.' : 'Celle de ton premier jour à Nox Arca.') : `${goal.name} : ${goal.text}`}</small><em>${worn ? 'PORTÉE' : open ? 'PORTER' : 'À GAGNER'}</em></button>`;
+        };
+        const ids = Object.keys(set);
+        return `<h4>${title} · ${ids.filter((id) => achievements.includes(set[id].unlock)).length}/${ids.length}</h4><div class="echo-cards">${card('', null)}${ids.map((id) => card(id, set[id])).join('')}</div>`;
+      };
+      return `<section class="partner-guide" aria-labelledby="wardrobe-heading"><h3 id="wardrobe-heading">GARDE-ROBE</h3>
+        <p>Chaque succès ouvre une robe ou une tenue. Elles changent l’apparence, jamais les aptitudes.</p>
+        ${shelf('robe', ROBES, 'ROBES DU PARTENAIRE', 'ROBE NATURELLE', `data-style="${form.style}" data-color="${form.color}" data-stage="${form.stage}"`)}
+        ${shelf('outfit', OUTFITS, 'TENUES DU GARDIEN', 'TENUE D’ORIGINE', '')}</section>`;
     }
 
     renderPartnerCare() {
@@ -3933,11 +3955,12 @@ import {
     }
 
     paintPortraits() {
-      DOM.menuContent.querySelectorAll('canvas[data-style]').forEach((canvas) => {
+      DOM.menuContent.querySelectorAll('canvas[data-style], canvas[data-outfit]').forEach((canvas) => {
         const target = canvas.getContext('2d'); const { style, color, stage } = canvas.dataset;
         target.scale(canvas.width / 96, canvas.height / 80);
-        drawCreature(target, 48, 42, .78, style, color, 1, Number(stage), 1.2);
-        if (!canvas.closest('.locked')) return;
+        if (style) drawDressed(target, 48, 42, .78, style, color, 1, Number(stage), 1.2, {}, ROBES[canvas.dataset.robe]);
+        else { target.translate(48, 46); target.scale(1.6, 1.6); drawGuardian(target, 0, 0, 'right', 1.2, 0, OUTFITS[canvas.dataset.outfit]); return; }
+        if (!canvas.closest('.locked') || canvas.dataset.robe) return;
         target.globalCompositeOperation = 'source-in'; target.fillStyle = '#26304a'; target.fillRect(0, 0, 96, 80);
       });
     }
@@ -4043,6 +4066,8 @@ import {
         this.speakToPartner(action); this.renderMenu(); this.focusMenuAction(action);
       } else if (action === 'relieve') {
         this.relievePartner(); this.renderMenu(); this.focusMenuAction('praise');
+      } else if (action.startsWith('wear:')) {
+        const [, slot, id] = action.split(':'); if (wear(this.state, slot, id)) { this.renderMenu(); this.saveGame(false); this.focusMenuAction(action); }
       } else if (action.startsWith('technique:')) {
         toggleTechnique(this.state.companion.techniques, action.slice(10)); this.renderMenu(); this.saveGame(false); this.focusMenuAction(action);
       } else if (action === 'care-core') {
@@ -5633,6 +5658,7 @@ import {
         if (map.shard && !this.state.flags[map.shard.collectFlag]) add(map.shard.x, map.shard.y, 190, map.accent, 1.3);
         if (map.guardian && !this.state.flags[map.guardian.defeatFlag]) add(map.guardian.x, map.guardian.y, 170, map.guardian.color, .8);
         if (map.boss && !this.state.finalBossDefeated) add(map.boss.x, map.boss.y, 240, map.boss.color, 1.2);
+        for (const obstacle of map.theme === 'void' ? map.obstacles : []) add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h + 16, 130, '#ffd9a0', .7, 18);
         for (const obstacle of map.obstacles || []) {
           if (obstacle.kind === 'molten-channel' || obstacle.kind === 'smelter') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 190, '#ff7a2c', 1.5, 20);
           else if (obstacle.kind === 'sap-pool' || obstacle.kind === 'nerve-node') add(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, 150, map.accent, .7, 20);
@@ -5794,8 +5820,9 @@ import {
 
       if (this.mode === 'ending' && this.state) {
         const form = FORMS[this.state.partner.formId]; const neighbours = this.state.recruited.map((id) => RESIDENTS[id]).filter(Boolean);
-        drawEpilogue(DOM.endingView.getContext('2d'), getCityPath(getDistrictBalance(this.state)), form, neighbours, motionScale ? this.elapsed : 0);
+        drawEpilogue(DOM.endingView.getContext('2d'), getCityPath(getDistrictBalance(this.state)), form, neighbours, motionScale ? this.elapsed : 0, getWorn(this.state, 'robe'));
       }
+      this.paintRoom();
       if (this.evolution) drawEvolution(uiCtx, this.evolution, this.viewWindow.x + this.viewWindow.w / 2, this.getAccessibilitySettings().reducedMotion);
       if (this.flash > 0) {
         ctx.fillStyle = `rgba(225,245,255,${this.flash * .55})`;
@@ -5875,7 +5902,7 @@ import {
         drawables.push({ y: 20, foot: null, draw: () => this.drawCityProjectEffects() });
         drawables.push({ y: 300, foot: 318, draw: () => this.drawCore() });
         for (const portal of this.getCityPortals()) drawables.push({ y: portal.y, foot: portal.y + 44, draw: () => this.drawPortal(portal.x, portal.y, WORLD_LAYOUTS[portal.target]?.accent || MAPS[portal.target]?.accent || '#8de7ff', portal.unlocked, portal.target) });
-        const routine = this.getRoutine(); this.updateWalkers(0);
+        const routine = this.getRoutine(); this.updateWalkers(0); const festive = this.isFestive();
         this.drawCityEvent(drawables);
         this.state.recruited.forEach((residentId) => {
           const resident = RESIDENTS[residentId];
@@ -5886,7 +5913,7 @@ import {
           if (act === 'sleep' && settled) { drawables.push({ y: walker.y, foot: null, draw: () => drawSnooze(uiCtx, walker.x, walker.y + 12, this.elapsed) }); return; }
           const facing = settled && partner ? Math.sign(routine[partner].spot.x - spot.x) : walker.facing;
           drawables.push({ y: walker.y, draw: () => {
-            drawCreature(ctx, walker.x, walker.y, .43, resident.style, resident.color, facing, 1, this.elapsed, { walk: walker.walk });
+            drawDressed(ctx, walker.x, walker.y, .43, resident.style, resident.color, facing, 1, this.elapsed, { walk: walker.walk }, festive ? FESTIVE[residentId] : null);
             if (settled && partner && !this.mirrorPass && Math.floor(this.elapsed / 2.4) % 2 === Number(residentId < partner)) this.drawChatter(walker.x, walker.y - 30, isFriendship(getFriendshipId(residentId, partner), this.state));
           } });
         });
@@ -6583,6 +6610,25 @@ import {
       uiCtx.restore();
     }
 
+    /** Le soir de la Fête des Lanternes, chacun sort son habit. */
+    isFestive() { const event = getCityEvent(this.state); return Boolean(event?.live && event.id === 'fete'); }
+
+    /** Intérieur du service ouvert : son habitant, le Gardien et le partenaire y sont. */
+    paintRoom() {
+      if (DOM.service.classList.contains('hidden') || !DOM.serviceRoom?.getContext) return;
+      const still = this.getAccessibilitySettings().reducedMotion; const t = still ? 0 : this.elapsed;
+      const [id, resident] = Object.entries(RESIDENTS).find(([, { service }]) => service === this.serviceType) || [];
+      const beat = `${this.serviceType}${Math.floor(this.elapsed * (still ? 1 : 20))}`; if (beat === this.roomBeat) return; this.roomBeat = beat;
+      const target = DOM.serviceRoom.getContext('2d'); const festive = this.isFestive(); const { partner } = this.state; const form = FORMS[partner.formId];
+      target.setTransform(DOM.serviceRoom.width / 480, 0, 0, DOM.serviceRoom.height / 150, 0, 0);
+      drawInterior(target, resident ? resident.building : 'core', resident ? BUILDINGS[resident.building].color : '#8de7ff', t, getSun(this.state.timeMinutes).daylight, festive, (c) => {
+        const shade = (x, y, r) => { c.fillStyle = 'rgba(4,6,14,.42)'; c.beginPath(); c.ellipse(x, y, r, r * .2, 0, 0, TAU); c.fill(); };
+        if (resident) { shade(238, 126, 32); drawDressed(c, 238, 92, .98, resident.style, resident.color, 1, 1, t, {}, festive ? FESTIVE[id] : null); }
+        shade(300, 138, 15); drawGuardian(c, 300, 108, resident ? 'left' : 'up', t, 0, getWorn(this.state, 'outfit') || undefined);
+        shade(348, 137, 24); drawDressed(c, 348, 114, .68, form.style, form.color, -1, form.stage, t, {}, getWorn(this.state, 'robe'));
+      });
+    }
+
     drawCityEvent(drawables) {
       const event = getCityEvent(this.state);
       if (!event?.live) return;
@@ -6615,8 +6661,10 @@ import {
     drawBuilding(building, resident) {
       const { x, y, w, h, color } = building;
       if (this.gpu) {
-        // Le volume appartient au relief ; seule l'enseigne reste dessinée.
-        this.drawEntityLabel(x + w / 2, y + h - 8, `${building.icon} ${building.label}`);
+        // Le volume appartient au relief ; l'entrée, l'enseigne et les fumées sont dessinées devant.
+        const still = this.getAccessibilitySettings().reducedMotion;
+        drawFrontage(ctx, { id: resident.building, ...building }, still ? 0 : this.elapsed, 1 - getSun(this.state.timeMinutes).daylight);
+        this.drawEntityLabel(x + w / 2, y + h + 14, building.label);
         this.drawChronicleSeal(building, resident); this.drawPromise(building, resident);
         return;
       }
@@ -6849,7 +6897,7 @@ import {
       const facing = this.state.player.facing;
       const height = this.launch ? Math.sin(Math.PI * this.launch.time) * 74 : 0;
       drawShadow(ctx, x, y + 17, 12, 4.6, .36);
-      drawGuardian(ctx, x, y - height, facing, this.elapsed, this.launch ? 0 : this.walk);
+      drawGuardian(ctx, x, y - height, facing, this.elapsed, this.launch ? 0 : this.walk, getWorn(this.state, 'outfit') || undefined);
     }
 
     drawPartnerWorld(x, y) {
@@ -6866,7 +6914,7 @@ import {
       const pose = act && !this.launch ? getActPose(act.id, time) : null; const side = pose?.away ? -facing : facing; const foot = 34 * stageScale;
       if (pose && !this.mirrorPass) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, false); ctx.restore(); }
       ctx.save(); ctx.translate(x + (pose?.dx || 0) * facing, y - height + foot + (pose?.dy || 0)); ctx.rotate((pose?.turn || 0) * side); ctx.scale(girth * (pose?.sx || 1), pose?.sy || 1);
-      drawCreature(ctx, 0, -foot, stageScale, form.style, getCoat(form.color, p.ageDays), side, form.stage, still && pose ? 0 : this.elapsed, { mark: p.bond >= 85, walk: this.walk, attack: pose?.attack, closed: pose?.closed });
+      drawDressed(ctx, 0, -foot, stageScale, form.style, getCoat(form.color, p.ageDays), side, form.stage, still && pose ? 0 : this.elapsed, { mark: p.bond >= 85, walk: this.walk, attack: pose?.attack, closed: pose?.closed }, getWorn(this.state, 'robe'));
       ctx.restore();
       if (this.mirrorPass || this.launch) return;
       if (pose) { ctx.save(); ctx.translate(x, y); drawActProps(ctx, act, facing, time, true); ctx.restore(); }
@@ -6964,12 +7012,12 @@ import {
         paint();
       };
       ctx.save(); ctx.translate(128, 300); ctx.scale(2.35, 2.35);
-      drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0); ctx.restore();
+      drawShadow(ctx, 0, 18, 12, 4, .4); drawGuardian(ctx, 0, 0, 'right', this.elapsed, 0, getWorn(this.state, 'outfit') || undefined); ctx.restore();
       const helper = RESIDENTS[b.enemy.helper];
       if (helper) actor('helper', 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 300, 1.05, () => drawCreature(ctx, 392 + (still ? 0 : Math.sin(Math.PI * b.helperLunge) * 90), 262, 1.05, helper.style, helper.color, 1, 1, this.elapsed, { attack: Math.sin(Math.PI * b.helperLunge) }));
       if (b.allyGuard) this.drawShield(allyX, allyY, form.color, 74);
       if (b.enemyGuard) this.drawShield(enemyX, enemyY, b.enemy.color, 82);
-      actor('ally', allyX, allyY, 346, allyScale, () => drawCreature(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }));
+      actor('ally', allyX, allyY, 346, allyScale, () => drawDressed(ctx, allyX, allyY, allyScale, form.style, form.color, 1, form.stage, this.elapsed, { mark: p.bond >= 85, attack: Math.sin(Math.PI * clamp(b.allyLunge * 1.3, 0, 1)), hurt: hitAlly }, getWorn(this.state, 'robe')));
       actor('enemy', enemyX, enemyY, 344, enemyScale, () => drawCreature(ctx, enemyX, enemyY, enemyScale, b.enemy.style, b.enemy.color, -1, b.enemy.boss ? 3 : 2, this.elapsed, { mark: b.enemy.boss, attack: Math.sin(Math.PI * clamp(b.enemyLunge * 1.3, 0, 1)), hurt: hitEnemy, pale: b.enemy.final, phaseTwo: b.enemy.phaseTwo }));
       this.renderBattleEffects(b, still);
 
