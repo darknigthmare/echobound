@@ -101,6 +101,7 @@ import {
 } from './scenery.js';
 import {
   buildTerrainField,
+  findSprays,
   isSolid,
   sampleWater,
   structureLift,
@@ -5608,6 +5609,7 @@ import {
       if (key === this.terrainKey) return;
       this.terrainKey = key;
       this.terrain = buildTerrainField(map, sites);
+      this.sprays = findSprays(this.terrain, map.theme);
       const decal = document.createElement('canvas');
       decal.width = W * 2; decal.height = H * 2;
       const previous = ctx;
@@ -5677,6 +5679,12 @@ import {
       return lights;
     }
 
+    /** La mer se brise au pied de l'îlot, plus haut par gros temps. */
+    getStageSprays([x, y, w, h], storm) {
+      const force = (1.15 + storm * .9) * Math.min(1, w / 260);
+      return Array.from({ length: 16 }, (_, index) => { const angle = (index + .5) / 16 * Math.PI; return [x + Math.cos(angle) * w * 1.01, y + 20 + Math.sin(angle) * h, force, 0]; });
+    }
+
     collectDrops(map, rain) {
       const drops = [];
       const { player } = this.state;
@@ -5725,7 +5733,7 @@ import {
       const frame = {
         time: this.elapsed, dt: settings.reducedMotion ? 0 : this.renderDelta || 0, wind: this.wind, lightning: this.lightning,
         theme: map.theme, accent: map.accent, shake: [shakeX, shakeY], highContrast: settings.highContrast,
-        atmosphere: deriveAtmosphere(map.theme, getSun(minutes), weather, settings), lights: [], drops: [], view: 'vista',
+        atmosphere: deriveAtmosphere(map.theme, getSun(minutes), weather, settings), lights: [], drops: [], sprays: [], particles: this.particles, view: 'vista',
         camera: inWorld ? this.camera : null,
       };
       ctx = gpu.sprites.ctx;
@@ -5750,7 +5758,7 @@ import {
           frame.stage = [716, 386, 150, 34];
           this.renderTitleGuardian();
         }
-        this.renderParticles();
+        if (!settings.reducedMotion) frame.sprays = inWorld ? this.sprays : this.getStageSprays(frame.stage, frame.atmosphere.storm);
       } finally {
         ctx = uiCtx;
       }

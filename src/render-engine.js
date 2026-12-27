@@ -1,5 +1,5 @@
 import {
-  BAKE, BLOOM, BRIGHT, NOISE, POST, RIPPLES, SCENE, VERTEX, VISTA,
+  BAKE, BLOOM, BRIGHT, GODRAYS, NOISE, PARTICLES, PARTICLES_VERTEX, POST, RIPPLES, SCENE, SHADOWS, VERTEX, VISTA,
 } from './render-shaders.js';
 
 /*
@@ -7,13 +7,16 @@ import {
  * createRenderEngine renvoie null si le navigateur ne convient pas ; le jeu garde alors son rendu 2D.
  */
 export const QUALITY_LEVELS = Object.freeze({
-  eco: Object.freeze({ label: 'ÉCO', pixels: 960 * 540, steps: 6, sky: 7, bake: 1440 }),
-  high: Object.freeze({ label: 'HAUTE', pixels: 1600 * 900, steps: 12, sky: 14, bake: 2400 }),
-  ultra: Object.freeze({ label: 'ULTRA', pixels: 2560 * 1440, steps: 20, sky: 24, bake: 3200 }),
+  eco: Object.freeze({ label: 'ÉCO', pixels: 960 * 540, volume: false, sky: 7, rays: 14, shade: 640, grains: 500, bake: 1440 }),
+  high: Object.freeze({ label: 'HAUTE', pixels: 1600 * 900, volume: true, sky: 14, rays: 30, shade: 960, grains: 1500, bake: 2400 }),
+  ultra: Object.freeze({ label: 'ULTRA', pixels: 2560 * 1440, volume: true, sky: 24, rays: 48, shade: 1440, grains: 3200, bake: 3200 }),
 });
 export const THEME_INDEX = Object.freeze({ city: 0, wastes: 1, hive: 2, fog: 3, foundry: 4, void: 5 });
 const MAX_LIGHTS = 24;
 const MAX_DROPS = 24;
+const MAX_SPRAYS = 32;
+const MAX_SPARKS = 512;
+const WEATHER_KINDS = Object.freeze({ rain: 2, snow: 3, dust: 4, spores: 5, embers: 6 });
 const LIFT = 30;
 
 const LOOKS = Object.freeze({
@@ -74,9 +77,9 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
   } catch { return null; }
   if (!gl?.createShader || !gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) return null;
 
-  const compile = (fragment) => {
+  const compile = (fragment, vertex = VERTEX) => {
     const program = gl.createProgram();
-    for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]]) {
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
       const shader = gl.createShader(type);
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
@@ -160,19 +163,21 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
 
   let level = QUALITY_LEVELS[quality] ? quality : 'high';
   let programs; let noise; let spriteTexture; let mirrorTexture; let decalTexture; let fieldTexture;
-  let baked; let scene; let bright; let bloom; let waves; let waveIndex = 0; let waveClock = 0;
+  let baked; let scene; let bright; let bloom; let rays; let shade; let shadeSun = null; let plain; let instanced; let sparkBuffer; let waves; let waveIndex = 0; let waveClock = 0;
   let map = null; let lost = false; let density = 1; let resolutionScale = 1;
   const sprites = surface();
   const mirror = surface();
   const lightData = new Float32Array(MAX_LIGHTS * 4);
   const lightColors = new Float32Array(MAX_LIGHTS * 3);
   const dropData = new Float32Array(MAX_DROPS * 3);
+  const sprayData = new Float32Array(MAX_SPRAYS * 4);
+  const sparkData = new Float32Array(MAX_SPARKS * 7);
   canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); lost = true; });
 
   const buildPrograms = () => {
     Object.values(programs || {}).forEach(({ program }) => gl.deleteProgram(program));
-    const { steps, sky } = QUALITY_LEVELS[level];
-    programs = { noise: compile(NOISE), bake: compile(BAKE), ripples: compile(RIPPLES), scene: compile(SCENE(steps)), vista: compile(VISTA(sky)), bright: compile(BRIGHT), bloom: compile(BLOOM), post: compile(POST) };
+    const { volume, sky, rays: rayTaps } = QUALITY_LEVELS[level];
+    programs = { noise: compile(NOISE), bake: compile(BAKE), ripples: compile(RIPPLES), scene: compile(SCENE(volume)), shadows: compile(SHADOWS), rays: compile(GODRAYS(rayTaps)), particles: compile(PARTICLES, PARTICLES_VERTEX), vista: compile(VISTA(sky)), bright: compile(BRIGHT), bloom: compile(BLOOM), post: compile(POST) };
   };
   const bakeMap = () => {
     if (!map || !scene) return;
@@ -182,13 +187,15 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
     draw(baked.buffer, baked.width, baked.height);
   };
   const allocate = (width, height) => {
-    [baked, scene, bright, bloom].forEach(release);
+    [baked, scene, bright, bloom, rays, shade].forEach(release);
     // Le décor est gravé à la densité vue par la caméra rapprochée.
     const bakeWidth = Math.max(width, Math.min(QUALITY_LEVELS[level].bake, Math.round(width * 1.5)));
     baked = target(bakeWidth, Math.round(bakeWidth * worldHeight / worldWidth), 3);
     scene = target(width, height);
     bright = target(Math.max(8, width >> 1), Math.max(8, height >> 1), 1, { mip: true });
     bloom = target(Math.max(8, width >> 2), Math.max(8, height >> 2));
+    rays = target(bloom.width, bloom.height);
+    const { shade: shadeWidth } = QUALITY_LEVELS[level]; shade = target(shadeWidth, shadeWidth * worldHeight / worldWidth); shadeSun = null;
     canvas.width = width; canvas.height = height;
     const spriteScale = Math.min(2, Math.max(1, width / worldWidth));
     sprites.canvas.width = Math.round(worldWidth * spriteScale); sprites.canvas.height = Math.round(worldHeight * spriteScale);
@@ -205,6 +212,31 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
     // Le déplacement est intégré côté jeu : changer de vent ne fait jamais sauter les nuages.
     u.f('uWind', frame.wind, frame.wind * .23); u.v3('uAccent', hexToLinear(frame.accent)); u.i('uTheme', THEME_INDEX[frame.theme] ?? 0);
     u.v3('uWaterColor', air.look.water); u.f('uWaterGlow', air.look.glow);
+  };
+  const castShadows = (sun) => {
+    if (shadeSun && Math.hypot(...sun.map((value, axis) => value - shadeSun[axis])) < .004) return;
+    shadeSun = [...sun];
+    const u = use(programs.shadows);
+    u.tex('uField', fieldTexture); u.f('uRes', shade.width, shade.height); u.v3('uSun', sun); u.f('uLift', LIFT);
+    draw(shade.buffer, shade.width, shade.height);
+  };
+  /** Toutes les particules : un appel de dessin par famille, quel que soit leur nombre. */
+  const drawParticles = (frame) => {
+    const { grains } = QUALITY_LEVELS[level]; const air = frame.atmosphere;
+    const u = use(programs.particles); applySky(u, frame);
+    u.f('uCam', ...(frame.camera ? [frame.camera.x, frame.camera.y, 1 / frame.camera.zoom] : [0, 0, 1])); u.f('uShake', ...frame.shake);
+    gl.bindVertexArray(instanced); gl.bindFramebuffer(gl.FRAMEBUFFER, scene.buffer); gl.viewport(0, 0, scene.width, scene.height);
+    // L'alpha de la scène garde le masque du ciel pour les rayons.
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    const batch = (kind, count) => { if (count < 1) return; u.i('uKind', kind); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, Math.round(count)); };
+    const sprays = Math.min(MAX_SPRAYS, frame.sprays.length);
+    for (let index = 0; index < sprays; index += 1) sprayData.set(frame.sprays[index], index * 4);
+    if (sprays) { u.v4('uSprays', sprayData); u.i('uSprayCount', sprays); batch(1, sprays * Math.min(24, grains / 60)); }
+    for (const [name, kind] of Object.entries(WEATHER_KINDS)) if (air[name] > .02) batch(kind, grains * Math.min(1, air[name]));
+    const sparks = Math.min(MAX_SPARKS, frame.particles.length);
+    for (let index = 0; index < sparks; index += 1) { const { x, y, size, alpha, color } = frame.particles[index]; sparkData.set([x, y, size, alpha, ...hexToLinear(color)], index * 7); }
+    if (sparks) { gl.bindBuffer(gl.ARRAY_BUFFER, sparkBuffer); gl.bufferSubData(gl.ARRAY_BUFFER, 0, sparkData, 0, sparks * 7); batch(0, sparks); }
+    gl.disable(gl.BLEND); gl.bindVertexArray(plain);
   };
   const stepWaves = (frame) => {
     waveClock = Math.min(.05, waveClock + frame.dt);
@@ -223,7 +255,10 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
   };
 
   try {
-    gl.bindVertexArray(gl.createVertexArray());
+    plain = gl.createVertexArray(); instanced = gl.createVertexArray(); sparkBuffer = gl.createBuffer();
+    gl.bindVertexArray(instanced); gl.bindBuffer(gl.ARRAY_BUFFER, sparkBuffer); gl.bufferData(gl.ARRAY_BUFFER, sparkData.byteLength, gl.DYNAMIC_DRAW);
+    for (const [slot, size, offset] of [[0, 4, 0], [1, 3, 16]]) { gl.enableVertexAttribArray(slot); gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 28, offset); gl.vertexAttribDivisor(slot, 1); }
+    gl.bindVertexArray(plain);
     buildPrograms();
     noise = target(512, 512, 1, { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, repeat: true, mip: true });
     use(programs.noise); draw(noise.buffer, 512, 512);
@@ -260,7 +295,7 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
       allocate(width, height);
     },
     setMap(next, field, decal) {
-      map = next;
+      map = next; shadeSun = null;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, fieldTexture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, field.width, field.height, 0, gl.RGBA, gl.FLOAT, field.data);
@@ -280,24 +315,34 @@ export function createRenderEngine(canvas, { quality = 'high', width: worldWidth
           const color = hexToLinear(light.color); const power = light.power ?? 1;
           lightColors.set([color[0] * power, color[1] * power, color[2] * power], index * 3);
         });
+        castShadows(frame.atmosphere.sun);
         const u = use(programs.scene);
         baked.textures.forEach((handle, index) => u.tex(`uB${index}`, handle));
-        u.tex('uField', fieldTexture); u.tex('uRipple', waves[waveIndex].textures[0]); u.tex('uSprite', spriteTexture); u.tex('uMirror', mirrorTexture);
+        u.tex('uField', fieldTexture); u.tex('uShade', shade.textures[0]); u.tex('uRipple', waves[waveIndex].textures[0]); u.tex('uSprite', spriteTexture); u.tex('uMirror', mirrorTexture);
         applySky(u, frame);
         u.f('uRes', scene.width, scene.height); u.f('uLift', LIFT); u.f('uShake', ...frame.shake); u.f('uCam', frame.camera.x, frame.camera.y, 1 / frame.camera.zoom); u.i('uLightCount', count);
         if (count) { u.v4('uLights', lightData); u.v3('uLightColor', lightColors); }
         u.v3('uWaterAbsorb', frame.atmosphere.look.absorb); u.f('uClarity', 1.05);
       } else {
         const u = use(programs.vista);
-        u.tex('uSprite', spriteTexture); u.tex('uMirror', mirrorTexture); applySky(u, frame);
+        u.tex('uSprite', spriteTexture); u.tex('uMirror', mirrorTexture); applySky(u, frame); u.v3('uAir', frame.atmosphere.look.air);
         u.f('uRes', scene.width, scene.height); u.f('uShake', ...frame.shake); u.f('uStage', ...frame.stage);
         u.f('uBurst', ...(frame.burst || [0, 0, 0])); u.v3('uBurstColor', hexToLinear(frame.burstColor || '#ffffff'));
       }
       draw(scene.buffer, scene.width, scene.height);
-      let u = use(programs.bright); u.tex('uTex', scene.textures[0]); u.f('uRes', bright.width, bright.height); draw(bright.buffer, bright.width, bright.height);
+      drawParticles(frame);
+      const { sun, sunColor, fogAmount, dust } = frame.atmosphere; // Soleil haut : l'air traversé est court, les rayons s'effacent.
+      const beams = frame.view === 'world' ? 0 : (.55 + fogAmount * .3 + dust * .2) * Math.max(.3, 1.45 - sun[2]);
+      let u;
+      if (beams) {
+        // Même projection que le disque solaire de VISTA.
+        u = use(programs.rays); u.tex('uTex', scene.textures[0]); u.f('uRes', rays.width, rays.height); u.v3('uRayColor', sunColor.map((value) => value * value / Math.max(...sunColor)));
+        u.f('uSunAt', 480 + sun[0] / 1.1 * 540, 218 - Math.max(sun[2] * .55 - .05, .07) / 1.1 * 540); draw(rays.buffer, rays.width, rays.height);
+      }
+      u = use(programs.bright); u.tex('uTex', scene.textures[0]); u.f('uRes', bright.width, bright.height); draw(bright.buffer, bright.width, bright.height);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, bright.textures[0]); gl.generateMipmap(gl.TEXTURE_2D);
       u = use(programs.bloom); u.tex('uTex', bright.textures[0]); u.f('uRes', bloom.width, bloom.height); draw(bloom.buffer, bloom.width, bloom.height);
-      u = use(programs.post); u.tex('uTex', scene.textures[0]); u.tex('uBloom', bloom.textures[0]);
+      u = use(programs.post); u.tex('uTex', scene.textures[0]); u.tex('uBloom', bloom.textures[0]); u.tex('uRays', rays.textures[0]); u.f('uRayAmount', beams);
       u.f('uRes', canvas.width, canvas.height); u.f('uTime', frame.time); u.f('uNight', frame.atmosphere.night); u.f('uContrast', frame.highContrast ? 1 : 0);
       u.f('uHeat', frame.atmosphere.embers + (frame.theme === 'foundry' ? .5 : 0)); u.f('uExposure', (frame.view === 'world' ? .92 : 1.12) + frame.atmosphere.night * .5); u.v3('uGrade', frame.atmosphere.look.grade);
       draw(null, canvas.width, canvas.height);
