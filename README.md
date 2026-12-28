@@ -29,6 +29,7 @@ Ces ajouts sont jouables localement contre l’IA. Les services réseau, échang
 - **Amitiés et alliés** : quatorze histoires entre habitants ; un volontaire combat à tes côtés pendant les alertes.
 - **Garde-robe** : seize robes et huit tenues, ouvertes par les succès.
 - **Intérieurs et fête** : treize pièces dessinées et douze habits pour la Fête des Lanternes.
+- **Lumière physique** : ombres en shadow map, ciel Rayleigh et Mie, rayons masqués par l'horizon, particules instanciées et embruns.
 - **Épilogues** : la fin suit la ville que tu as choisie.
 - **Corps et voix** : poids, âges de la vie, et une voix synthétisée propre à chaque espèce.
 - **Quotidien** : bulles d'humeur, plats préférés, féliciter ou recadrer, trop-plein, dissonance, bivouac.

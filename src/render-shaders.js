@@ -150,19 +150,19 @@ vec3 skin(vec3 c, vec3 n, vec3 L, vec3 V, float thin, float sh){
 }
 `;
 
-export const SCENE = (steps) => `${HEAD}${UTIL}
-uniform sampler2D uB0, uB1, uB2, uField, uRipple, uSprite, uMirror; uniform vec2 uRes; uniform float uLift; uniform vec2 uShake; uniform vec3 uCam;
+export const SCENE = (volume) => `${HEAD}${UTIL}
+uniform sampler2D uB0, uB1, uB2, uField, uShade, uRipple, uSprite, uMirror; uniform vec2 uRes; uniform float uLift; uniform vec2 uShake; uniform vec3 uCam;
 uniform vec4 uLights[24]; uniform vec3 uLightColor[24]; uniform int uLightCount; uniform vec3 uWaterColor, uWaterAbsorb; uniform float uWaterGlow, uClarity;
 ${SKY_UNIFORMS}${SPRITE}
 out vec4 o;
 // Les couches de créatures sont dessinées dans le repère de la caméra (uCam : coin et taille visible).
 vec2 cam(vec2 w){ return (w - uCam.xy) / (W * uCam.z); }
 float grain(vec2 c){ return fract(52.9829189 * fract(dot(c, vec2(.06711056, .00583715)))); }
-float sunShadow(vec2 g, float h, float jit){ float sh = 0.; vec2 d = uSun.xy / max(length(uSun.xy), .001); float slope = max(uSun.z, .18) * .58 / max(length(uSun.xy), .2);
-  for (int i = 1; i <= ${steps}; i++){ float s = (float(i) - jit) * ${(52 / steps).toFixed(2)}; float q = texture(uField, (g + d * s) / W).r; sh = max(sh, sat((q - h - s * slope / uLift - .03) * 8. / (1. + s * .13))); } return 1. - sh; }
+// uShade : R hauteur sous laquelle un point est à l'ombre, G distance de l'obstacle, qui adoucit le bord.
+float sunShadow(vec2 g, float h, float jit){ float far = texture(uShade, g / W).g; float a = jit * 6.2832, sh = 0.; vec2 r = vec2(cos(a), sin(a)) * (.7 + far * .03);
+  for (int i = 0; i < 4; i++){ sh += sat((texture(uShade, (g + r) / W).r - h - .03) * 8. / (1. + far * .1)); r = vec2(-r.y, r.x); } return 1. - sh * .25; }
 vec3 lights(vec2 g, float h, vec3 n, float wrap){ vec3 c = vec3(0.); for (int i = 0; i < uLightCount; i++){ vec4 L = uLights[i]; vec3 d = vec3(L.xy - g, L.z - h * uLift); d.y *= 1.25; float r = dot(d, d); if (r > L.w * L.w) continue; r = sqrt(r); float a = sat(1. - r / L.w); a *= a; c += uLightColor[i] * a * sat((dot(n, d / max(r, 1.)) + wrap) / (1. + wrap)); } return c; }
 vec3 skyAt(vec2 p, vec2 n){ vec2 q = p * .8 + n * 210.; float c = cloudMap(q * 1.25 + vec2(0., 400.)); vec3 sky = mix(uSkyLow, uSkyTop, sat(.62 + n.y * 2.2)); float star = step(.9965, hash1(floor(q * .55))) * uNight * (1. - c); sky += aurora(q / W * vec2(1., 1.) - vec2(0., .2)) * .9; return mix(sky + star * .9, uFogColor * 1.1 + uSunColor * .2, c * .8); }
-void layer(inout vec3 col, vec2 p, float s, float speed, float amount, float size, vec3 c, float drift){ vec2 q = p / s; q.y -= uTime * speed; q.x -= uWind.x * drift * .1 + sin(uTime * .7 + p.y * .012 + s) * .25; vec2 i = floor(q), f = fract(q); vec2 h = hash2(i + s); float on = step(1. - amount, hash1(i * 1.7 + s)); vec2 d = f - .25 - h * .5; float tw = .6 + .4 * sin(uTime * 2.4 + h.x * 40.); col += c * on * tw * smoothstep(size, size * .15, length(d)); }
 void main(){
   vec2 p = uCam.xy + gl_FragCoord.xy / uRes * W * uCam.z - uShake; vec2 uv = p / W; float jit = grain(gl_FragCoord.xy + mod(uTime * 60., 64.) * 1.7);
   vec4 b0 = texture(uB0, uv), b1 = texture(uB1, uv), b2 = texture(uB2, uv); vec3 n = vec3(b1.xy, sqrt(max(.0, 1. - dot(b1.xy, b1.xy)))); vec2 g = p + vec2(0., b1.w * uLift); float h = b1.z; float face = step(.8, n.y) * step(n.z, .5);
@@ -213,34 +213,34 @@ void main(){
 
   vec3 glowL = lights(g, .3, vec3(0., 0., 1.), 1.);
   // Air en volume : tranches de densité, ombrées par le relief et éclairées par les lampes.
-  ${steps > 6 ? `float hz = sat(uFog * .8 + uDust * .28 + uSpores * .22 + uWet * .12 + .07 + .07 * uNight); vec3 air = vec3(0.); float tau = 0.; vec2 toS = uSun.xy / max(length(uSun.xy), .001);
-  float shaft = smoothstep(.38, .72, texture(uNoise, vec2(dot(g, vec2(-toS.y, toS.x)) / 330. + .1, dot(g, toS) / 3400. + uTime * .0016)).r); for (int i = 0; i < 3; i++){ float z = (float(i) + jit) * 10.; vec2 q = g - vec2(0., z * .5); vec4 nz = texture(uNoise, q / 390. + uWind * .021 + z * .013); float dn = smoothstep(.36, .74, nz.r * .7 + nz.a * .3) * exp(-z * .035); float block = smoothstep(.0, .35, texture(uField, (q + toS * (12. + z)) / W).r - z / uLift); air += dn * exp(-tau) * (uFogColor * .5 + uSunColor * (1. - block * .8) * (.12 + .75 * shaft) * (1. - cl * .6)); tau += dn * .66; }
+  ${volume ? `float hz = sat(uFog * .8 + uDust * .28 + uSpores * .22 + uWet * .12 + .07 + .07 * uNight); vec3 air = vec3(0.); float tau = 0.; vec2 toS = uSun.xy / max(length(uSun.xy), .001);
+  float shaft = smoothstep(.38, .72, texture(uNoise, vec2(dot(g, vec2(-toS.y, toS.x)) / 330. + .1, dot(g, toS) / 3400. + uTime * .0016)).r); for (int i = 0; i < 3; i++){ float z = (float(i) + jit) * 10.; vec2 q = g - vec2(0., z * .5); vec4 nz = texture(uNoise, q / 390. + uWind * .021 + z * .013); float dn = smoothstep(.36, .74, nz.r * .7 + nz.a * .3) * exp(-z * .035); float block = smoothstep(.0, .35, texture(uShade, q / W).r - z / uLift); air += dn * exp(-tau) * (uFogColor * .5 + uSunColor * (1. - block * .8) * (.12 + .75 * shaft) * (1. - cl * .6)); tau += dn * .66; }
   col = mix(col, air * .34 + glowL * .5, hz * sat(tau) * .55 * (1. - .55 * s.a)); col += glowL * hz * .16;` : ''}
   // Voiles bas, nappes et précipitations.
   float f1 = texture(uNoise, g / 620. + uWind * .02).r, f2 = texture(uNoise, g / 340. - uWind * .013 + .4).a; float fog = sat(uFog * (.25 + 1.5 * smoothstep(.3, .75, f1 * .6 + f2 * .5)) * (1. - h * .45)); vec3 fc = uFogColor * (1. + uFlash) + glowL * .22; fog *= 1. - .6 * texture(uSprite, cam(p)).a; col = mix(col, fc, fog * .58);
   float wisps = smoothstep(.55, .85, texture(uNoise, p / 900. + uWind * .034 + .13).r + uCloud * .16) * uCloud * .13; col = mix(col, uFogColor * 1.25 + uSunColor * .15, wisps);
-  if (uDust > .01){ float d = texture(uNoise, vec2(p.x - uWind.x * 55., p.y * 2.6 + sin(p.x * .01) * 24.) / 520.).r; col = mix(col, vec3(.62, .36, .21) * (uAmbient * 1.5 + uSunColor * .7), uDust * smoothstep(.34, .8, d) * .46 * (1. - .6 * texture(uSprite, cam(p)).a)); layer(col, p, 26., -.1, uDust * .7, .07, vec3(.6, .4, .26) * .5, 26.); }
-  if (uSnow > .01){ vec3 k = (uAmbient * 1.5 + uSunColor * .7) * .95; layer(col, p, 62., .55, uSnow, .055, k, 1.2); layer(col, p, 38., .8, uSnow, .06, k * .8, 1.8); layer(col, p, 22., 1.1, uSnow * .8, .07, k * .5, 2.4); }
-  if (uSpores > .01){ layer(col, p, 58., -.13, uSpores * .8, .06, vec3(.75, 1.5, .5), .7); layer(col, p, 34., -.2, uSpores * .7, .055, vec3(.7, 1.1, .6) * .7, 1.); layer(col, p, 90., -.08, uSpores * .5, .05, vec3(1.3, .75, 1.6), .5); }
-  if (uEmbers > .01){ layer(col, p, 54., -.75, uEmbers * .8, .045, vec3(3., 1.05, .2), 1.6); layer(col, p, 30., -1.1, uEmbers * .7, .05, vec3(2., .55, .1), 2.2); layer(col, p, 44., .5, uEmbers * .6, .05, vec3(.2), 1.); }
-  if (uRain > .01){ vec3 k = (uAmbient * 1.6 + uSunColor * .3 + uFlash * .7) * .34; for (int i = 0; i < 3; i++){ float z = float(i); vec2 q = p * (1. + z * .55); q.x += q.y * (.1 + .16 * uStorm); q /= vec2(9., 120.); q.y -= uTime * (6.2 + z * 1.3); float id = hash1(vec2(floor(q.x), z)); q.y += id * 9.; vec2 c = fract(q); float on = step(1. - uRain * .5, hash1(vec2(floor(q.x), floor(q.y) + z * 7.))); col += k * on * smoothstep(.09, .0, abs(c.x - .5)) * smoothstep(.0, .5, c.y) * smoothstep(.62, .5, c.y) * (1. - z * .22); }
-    vec2 q = g / vec2(17., 12.); vec2 i = floor(q); float ph = fract(uTime * 1.9 + hash1(i) * 7.); vec2 d = (fract(q) - .3 - hash2(i + floor(uTime * 1.9 + hash1(i) * 7.)) * .4) * vec2(17., 12.); float r = length(d * vec2(1., 1.6)); col += k * uRain * open * (1. - ph) * smoothstep(1., .0, abs(r - ph * 5.)) * .9; }
+  if (uDust > .01){ float d = texture(uNoise, vec2(p.x - uWind.x * 55., p.y * 2.6 + sin(p.x * .01) * 24.) / 520.).r; col = mix(col, vec3(.62, .36, .21) * (uAmbient * 1.5 + uSunColor * .7), uDust * smoothstep(.34, .8, d) * .46 * (1. - .6 * texture(uSprite, cam(p)).a)); }
+  if (uRain > .01){ vec3 k = (uAmbient * 1.6 + uSunColor * .3 + uFlash * .7) * .34; vec2 q = g / vec2(17., 12.); vec2 i = floor(q); float ph = fract(uTime * 1.9 + hash1(i) * 7.); vec2 d = (fract(q) - .3 - hash2(i + floor(uTime * 1.9 + hash1(i) * 7.)) * .4) * vec2(17., 12.); float r = length(d * vec2(1., 1.6)); col += k * uRain * open * (1. - ph) * smoothstep(1., .0, abs(r - ph * 5.)) * .9; }
   col *= 1. + uFlash * 1.1; o = vec4(max(col, 0.), 1.);
 }`;
 
 // Panorama de combat et de titre : ciel volumétrique, horizon propre à la région et mer réfléchissante.
 export const VISTA = (steps) => `${HEAD}${UTIL}
-uniform sampler2D uSprite, uMirror; uniform vec2 uRes; uniform vec2 uShake; uniform vec4 uStage; uniform vec3 uWaterColor; uniform float uWaterGlow; uniform vec3 uBurst; uniform vec3 uBurstColor;
+uniform sampler2D uSprite, uMirror; uniform vec2 uRes; uniform vec2 uShake; uniform vec4 uStage; uniform vec3 uWaterColor; uniform float uWaterGlow; uniform vec3 uBurst; uniform vec3 uBurstColor; uniform vec3 uAir;
 ${SKY_UNIFORMS}${SPRITE}
 out vec4 o; const float HZ = 218.;
 float den(vec3 q){ vec2 u = q.xz * .085 + uWind * .02; float base = texture(uNoise, u * .42).r; float det = texture(uNoise, u * 1.7 + q.y * .21).a; float sh = smoothstep(0., .22, q.y) * smoothstep(1., .45, q.y); return sat((base + (det - .5) * .34 - (.66 - uCloud * .32)) * 3.6) * sh; }
 vec3 stars(vec2 a){ vec2 q = a * vec2(190., 120.); vec2 i = floor(q); float h = hash1(i); float d = length(fract(q) - .5); return vec3(.8, .9, 1.) * step(.986, h) * smoothstep(.2, .0, d) * (.6 + .4 * sin(uTime * 2. + h * 90.)) * uNight * 1.6; }
+// Diffusion simple : Rayleigh bleuit le zénith et rougit l'horizon bas, Mie blanchit autour du soleil et avec la brume.
+vec3 scatter(vec3 rd, vec3 sd){ float el = clamp((uSun.z - .53) / .72, 0., 1.); float view = 1. / (max(rd.y, 0.) + .07), path = 1. / (el * .9 + .085); vec3 bR = vec3(.046, .108, .265); float bM = .022 * (1. + uFog * 2. + uDust * 3. + uWet); vec3 b = bR + bM;
+  float low = 1. - el, mu = dot(rd, sd); float pM = .42 / pow(1.58 - 1.52 * mu, 1.5); return vec3(1.05, 1., .96) * mix(1., 4.6, low * low) * exp(-(b + vec3(0., .06, 0.)) * path * mix(.42, 1.2, low * low) * mix(1., .3, sat(rd.y * 1.7))) * (bR * .75 * (1. + mu * mu) + bM * pM) / b * (1. - exp(-b * view * .42)) * uAir * (1. - uNight); }
+float gap = 1.; // part du soleil que les nuages laissent passer
 vec3 sky(vec3 rd, float jit, bool full){
-  float y = max(rd.y, 0.); vec3 c = mix(uSkyLow, uSkyTop, pow(sat(y * 1.9), .55)); vec3 sd = normalize(vec3(uSun.x, max(uSun.z * .55 - .05, .07), 1.1)); float s = sat(dot(rd, sd));
-  c += uSunColor * (pow(s, 900.) * 9. + pow(s, 26.) * .32 + pow(s, 5.) * .13) * (1. - uCloud * .55); c += stars(rd.xy / (1. + rd.z)) + aurora(vec2(rd.x * .8, 1. - y * 2.6)) * smoothstep(.02, .2, y);
+  float y = max(rd.y, 0.); vec3 c = mix(uSkyLow, uSkyTop, pow(sat(y * 1.9), .55)); vec3 sd = normalize(vec3(uSun.x, max(uSun.z * .55 - .05, .07), 1.1)); float s = sat(dot(rd, sd)); if (uTheme != 5) c = mix(c * uNight + scatter(rd, sd), c, uCloud * uCloud * .72);
+  vec3 warm = uSunColor * uSunColor / max(uSunColor.r, uSunColor.b); c += warm * (pow(s, 900.) * 9. + pow(s, 26.) * .32 + pow(s, 5.) * .13) * (1. - uCloud * .55); c += stars(rd.xy / (1. + rd.z)) + aurora(vec2(rd.x * .8, 1. - y * 2.6)) * smoothstep(.02, .2, y);
   if (full && rd.y > .015){ float tr = 1.; vec3 acc = vec3(0.); float t0 = 1.6 / rd.y, dt = 1.5 / rd.y / float(${steps}); float fade = exp(-t0 * .022);
     for (int i = 0; i < ${steps}; i++){ float k = (float(i) + jit) / float(${steps}); vec3 q = vec3(rd.xz * (t0 + dt * (float(i) + jit)), k).xzy; float d = den(q); if (d > .01){ float l = den(q + vec3(sd.x * .9, .22, sd.z * .6)); vec3 li = uSunColor * exp(-l * 2.3) * (.72 + 1.3 * pow(s, 6.)) + uAmbient * (.7 + .8 * k) + uFlash * vec3(.6, .7, 1.) * .8; float a = 1. - exp(-d * 1.35); acc += tr * a * li; tr *= 1. - a; if (tr < .03) break; } }
-    c = mix(c, c * tr + acc, fade); }
+    c = mix(c, c * tr + acc, fade); gap = mix(1., tr, fade); }
   return c;
 }
 float skyline(float x, float l){ float n = texture(uNoise, vec2(x * .11 + l * .37, l * .19 + .05)).r; float q = x * (5. + l * 3.) + l * 7.; float i = floor(q), f = fract(q); float h = hash1(vec2(i, l + 3.));
@@ -251,37 +251,76 @@ float skyline(float x, float l){ float n = texture(uNoise, vec2(x * .11 + l * .3
   if (uTheme == 4) return h * .07 + step(.72, h) * step(abs(f - .5), .12) * .13 + .02;
   return pow(max(0., 1. - abs(f - .5) * 2.), 3.) * h * .26 + n * .02; }
 void main(){
-  vec2 p = gl_FragCoord.xy / uRes * W - uShake; float jit = fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584))) + uTime * 7.); vec3 rd = normalize(vec3((p.x - 480.) / 540., (HZ - p.y) / 540., 1.)); vec3 col; float a = (p.x - 480.) / 540.;
-  if (p.y < HZ){ col = sky(rd, jit, true); float y = (HZ - p.y) / 540.; for (int l = 2; l >= 0; l--){ float fl = float(l); float hh = skyline(a, fl) * (1. - fl * .16) + fl * .012; float m = smoothstep(.0018, -.0018, y - hh); vec3 b = mix(uSkyLow * .16 + vec3(.004, .006, .012), uSkyLow, .1 + fl * .27 + uFog * .3); if (uTheme == 0 || uTheme == 4){ vec2 q = vec2(a * 112., y * 132.); float win = step(.72, hash1(floor(q) + fl * 9.)) * step(.25, fract(q.x)) * step(.3, fract(q.y)); b += (uTheme == 0 ? vec3(1., .72, .4) : vec3(1.5, .5, .12)) * win * .55 * (.15 + uNight) * step(y, hh - .008); } col = mix(col, b, m); } }
+  vec2 p = gl_FragCoord.xy / uRes * W - uShake; float jit = fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584))) + uTime * 7.); vec3 rd = normalize(vec3((p.x - 480.) / 540., (HZ - p.y) / 540., 1.)); vec3 col; float a = (p.x - 480.) / 540.; float open_ = 0.; // ciel dégagé, lu par GODRAYS
+  if (p.y < HZ){ col = sky(rd, jit, true); open_ = gap; float y = (HZ - p.y) / 540.; vec3 far = uTheme == 5 ? uSkyLow : mix(uSkyLow * uNight + scatter(vec3(rd.x, .03, rd.z), normalize(vec3(uSun.x, .12, 1.1))), uSkyLow, uCloud * uCloud * .72); for (int l = 2; l >= 0; l--){ float fl = float(l); float hh = skyline(a, fl) * (1. - fl * .16) + fl * .012; float m = smoothstep(.0018, -.0018, y - hh); vec3 b = mix(uSkyLow * .16 + vec3(.004, .006, .012), far, .1 + fl * .2 + uFog * .25); open_ *= 1. - m; if (uTheme == 0 || uTheme == 4){ vec2 q = vec2(a * 112., y * 132.); float win = step(.72, hash1(floor(q) + fl * 9.)) * step(.25, fract(q.x)) * step(.3, fract(q.y)); b += (uTheme == 0 ? vec3(1., .72, .4) : vec3(1.5, .5, .12)) * win * .55 * (.15 + uNight) * step(y, hh - .008); } col = mix(col, b, m); } }
   else { float z = 60. / (p.y - HZ + 1.5); vec2 q = vec2(a * z * 2.2, z * 2.2 + 4.); float am = sat(1.4 - z * .03); vec2 fl = vec2(uTime * .035, uTime * .05); vec2 n = (texture(uNoise, q * .11 + fl).rb - .48) * .55 + (texture(uNoise, q * .31 - fl * 1.6).br - .48) * .42 + (texture(uNoise, q * .9 + fl * 2.2).rg - .5) * .16; n *= (.55 + uStorm * .7 + uRain * .25) * am;
     vec3 r = normalize(vec3(rd.x + n.x * .32, -rd.y + abs(n.y) * .3 + .012, rd.z)); vec3 rf = sky(r, jit, true); float hh = 0.; float sky_ = r.y / r.z; float sl = skyline(r.x / r.z, 0.); rf = mix(rf, uSkyLow * .2, smoothstep(.004, -.004, sky_ - sl));
     float fr = .1 + .82 * pow(1. - sat(-rd.y * 1.7 + n.y * .3), 4.); vec3 deep = uWaterColor * (uAmbient * .8 + uSunColor * .28 + uWaterGlow * .8); col = mix(deep, rf, sat(fr));
-    vec3 sd = normalize(vec3(uSun.x, max(uSun.z * .55 - .05, .07), 1.1)); col += uSunColor * pow(sat(dot(r, sd)), 190.) * 3.2 * (1. - uCloud * .6); float crest = smoothstep(.23, .36, n.x + n.y + uStorm * .06); col += (uAmbient + uSunColor * .4) * crest * .22 * am; col = mix(col, uFogColor, sat(exp(-(p.y - HZ) * .055)) * (.22 + uFog * .6)); vec4 mi = texture(uMirror, (p + n * 26.) / W); col = mix(col, mi.rgb * mi.rgb * (uAmbient + uSunColor * .5 + .2), mi.a * .55); }
+    vec3 sd = normalize(vec3(uSun.x, max(uSun.z * .55 - .05, .07), 1.1)); col += uSunColor * pow(sat(dot(r, sd)), 190.) * 3.2 * (1. - uCloud * .6); float crest = smoothstep(.23, .36, n.x + n.y + uStorm * .06); col += (uAmbient + uSunColor * .4) * crest * .22 * am; col += uSunColor * vec3(.1, .42, .34) * crest * pow(sat(dot(rd, sd)), 3.) * .5 * am; // lumière à travers la crête
+    col = mix(col, uFogColor, sat(exp(-(p.y - HZ) * .055)) * (.22 + uFog * .6)); vec4 mi = texture(uMirror, (p + n * 26.) / W); col = mix(col, mi.rgb * mi.rgb * (uAmbient + uSunColor * .5 + .2), mi.a * .55); }
   // Îlot de pierre où les deux échos se font face.
   vec2 e = (p - uStage.xy) / uStage.zw; float wob = (texture(uNoise, vec2(atan(e.y, e.x) * .16 + .5, .23)).r - .5) * .1; float r = length(e) + wob; float drop = 20.; float under = length((p - vec2(0., drop) - uStage.xy) / uStage.zw) + wob;
   if (uStage.z > 0. && (r < 1. || (under < 1. && p.y > uStage.y))){ vec2 q = e * vec2(6., 5.); float pz = 1. / (1.25 - e.y * .3); vec2 t = vec2(e.x * pz, pz * 3.) * 3.4; float n = texture(uNoise, t * .16).r, f = texture(uNoise, t * .7).b, cell = texture(uNoise, t * .3).g; vec3 base = uTheme == 1 ? vec3(.36, .2, .12) : uTheme == 2 ? vec3(.1, .19, .08) : uTheme == 3 ? vec3(.26, .28, .34) : uTheme == 4 ? vec3(.21, .18, .15) : uTheme == 5 ? vec3(.09, .07, .17) : vec3(.16, .19, .25);
-    base *= (.55 + n * .7) * (.7 + f * .5) * smoothstep(.02, .22, cell + .06); vec3 li = uAmbient + uSunColor * sat(uSun.z + .2) * .8 + uBurstColor * uBurst.z * .5; if (r >= 1.){ float k = sat((p.y - uStage.y) / uStage.w); base *= .34 * (.5 + .7 * f); li *= .8; }
+    base *= (.55 + n * .7) * (.7 + f * .5) * smoothstep(.02, .22, cell + .06); vec3 li = uAmbient + uSunColor * sat(uSun.z + .2) * .8 + uBurstColor * uBurst.z * .5; open_ = 0.; if (r >= 1.){ float k = sat((p.y - uStage.y) / uStage.w); base *= .34 * (.5 + .7 * f); li *= .8; }
     vec2 ng = vec2(texture(uNoise, t * .7 + vec2(.012, 0.)).b - f, texture(uNoise, t * .7 + vec2(0., .012)).b - f) * 2.6 + vec2(texture(uNoise, t * .3 + vec2(.01, 0.)).g - cell, texture(uNoise, t * .3 + vec2(0., .01)).g - cell) * 2.2; vec3 gn = normalize(vec3(-ng, 1.)); li *= .55 + .62 * sat(dot(gn, normalize(uSun)) * 1.1); li += uSunColor * pow(sat(dot(gn, normalize(uSun + vec3(0., .55, 1.)))), 24.) * .22; float wet = uWet * smoothstep(.45, .6, n); vec3 sc = base * li * mix(1., .55, uWet); sc += sky(normalize(vec3(rd.x, -rd.y + .05, rd.z)), jit, false) * wet * .3; float ring = smoothstep(.016, .004, abs(r - .8)) + smoothstep(.012, .003, abs(r - .74)) * .6 + smoothstep(.014, .004, abs(r - .3)) * .7; float gl = step(.5, fract(atan(e.y, e.x) / PI * 14.)); if (r < 1.) sc += uAccent * ring * (.35 + .25 * sin(uTime * 1.3) * .5 + uNight * .5) * mix(1., gl, step(.77, r)); sc *= 1. - smoothstep(.94, 1., r) * .3 * step(r, 1.);
     float sh = textureLod(uSprite, (p + vec2(-uSun.x * 16., -26.)) / W, 4.).a; sc *= 1. - sh * .4; col = mix(sc, uFogColor, uFog * .22); }
   else if (uStage.z > 0. && under < 1.1 && p.y > uStage.y){ float fo = texture(uNoise, vec2(p.x / 60. + uTime * .05, uTime * .04)).g; col += (uAmbient + uSunColor * .4) * smoothstep(1.1, 1., under + fo * .06) * .6 * smoothstep(0., 34., p.y - uStage.y); }
-  { vec2 sp = vec2(480. + uSun.x / 1.1 * 540., HZ - max(uSun.z * .55 - .05, .07) / 1.1 * 540.); vec2 d = p - sp; float a = atan(d.y, d.x); float ray = smoothstep(.4, .75, texture(uNoise, vec2(a * .55, .31 + uTime * .004)).r * .6 + texture(uNoise, vec2(a * 1.7, .77 - uTime * .006)).r * .4); col += uSunColor * ray * exp(-length(d) / 330.) * (.1 + .16 * uFog + .16 * uDust) * (1. - uCloud * .45); }
   col += uBurstColor * uBurst.z * exp(-length((p - uBurst.xy) * vec2(1., 1.3)) / 110.) * 1.3;
   vec4 s = texture(uSprite, p / W); if (s.a > .004){ vec2 q = vec2(7.) / W, u = p / W; float ax = textureLod(uSprite, u + vec2(q.x, 0.), 3.5).a - textureLod(uSprite, u - vec2(q.x, 0.), 3.5).a, ay = textureLod(uSprite, u + vec2(0., q.y), 3.5).a - textureLod(uSprite, u - vec2(0., q.y), 3.5).a; vec2 q2 = vec2(30., 34.) / W; float bx = textureLod(uSprite, u + vec2(q2.x, 0.), 5.2).a - textureLod(uSprite, u - vec2(q2.x, 0.), 5.2).a, by = textureLod(uSprite, u + vec2(0., q2.y), 5.2).a - textureLod(uSprite, u - vec2(0., q2.y), 5.2).a; vec2 rl = relief(u, 1.8); vec3 sn = normalize(vec3(-ax * .7 - bx * 1.1 - rl.x * 1.2, -ay * .7 - by * 1.1 - rl.y * 1.2, .6)); float thin = 1. - textureLod(uSprite, u, 5.4).a; vec3 c = s.rgb / max(s.a, .004); float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); c = pow(c, vec3(2.2)); float em = smoothstep(.8, 1., mx) * smoothstep(.12, .6, mx - mn * .6); vec3 L = normalize(vec3(uSun.x, -.55, .75)); float hide = texture(uNoise, u * vec2(5., 2.9)).b;
-    c = max(mix(vec3(dot(c, vec3(.3, .55, .15))), c, 1.25), 0.); vec3 sc = c * (uAmbient * .95 + .05 + uSunColor * (sat(dot(sn, L)) * .72 + .04) + uBurstColor * uBurst.z * .5) * (.78 + .42 * hide) * (1. - .36 * sat(sn.y) * (1. - thin)) + c * em * (.18 + .6 * uNight); sc += skin(c, sn, L, vec3(0., 0., 1.), thin, 1.) * step(.1, mx); sc += uSunColor * pow(sat(dot(sn, normalize(L + vec3(0., 0., 1.)))), 30.) * .3; col = col * (1. - s.a) + sc * s.a; }
+    c = max(mix(vec3(dot(c, vec3(.3, .55, .15))), c, 1.25), 0.); vec3 sc = c * (uAmbient * .95 + .05 + uSunColor * (sat(dot(sn, L)) * .72 + .04) + uBurstColor * uBurst.z * .5) * (.78 + .42 * hide) * (1. - .36 * sat(sn.y) * (1. - thin)) + c * em * (.18 + .6 * uNight); sc += skin(c, sn, L, vec3(0., 0., 1.), thin, 1.) * step(.1, mx); sc += uSunColor * pow(sat(dot(sn, normalize(L + vec3(0., 0., 1.)))), 30.) * .3; col = col * (1. - s.a) + sc * s.a; open_ *= 1. - s.a; }
   if (uFog > .02){ float f = texture(uNoise, vec2(p.x / 700., p.y / 260.) + uWind * .02).r; col = mix(col, uFogColor, sat(uFog * smoothstep(.35, .75, f) * .55)); }
   if (uDust > .01){ float d = texture(uNoise, vec2(p.x - uWind.x * 70., p.y * 3.) / 520.).r; col = mix(col, vec3(.62, .36, .21) * (uAmbient * 1.4 + uSunColor * .7), uDust * smoothstep(.34, .8, d) * .5 * (1. - .6 * s.a)); }
-  if (uSnow + uSpores + uEmbers > .01){ for (int i = 0; i < 3; i++){ float sc = 64. - float(i) * 17.; vec2 q = p / sc; q.y -= uTime * (uSnow > .3 ? .9 : -.4); q.x -= uWind.x * .2 + sin(uTime * .8 + p.y * .012) * .2; vec2 c = floor(q); float on = step(.35, hash1(c + float(i) * 11.)); float d = length(fract(q) - .25 - hash2(c) * .5); col += (uSnow * (uAmbient * 1.4 + .15) + uSpores * vec3(.6, 1.2, .4) + uEmbers * vec3(2.4, .75, .14)) * on * smoothstep(.06, .01, d) * .8; } }
-  if (uRain > .01){ vec3 k = (uAmbient * 1.5 + uSunColor * .3 + uFlash * .6) * .3; for (int i = 0; i < 3; i++){ float z = float(i); vec2 q = p * (1. + z * .6); q.x += q.y * (.12 + .2 * uStorm); q /= vec2(10., 150.); q.y -= uTime * (6. + z); q.y += hash1(vec2(floor(q.x), z)) * 9.; vec2 c = fract(q); col += k * step(1. - uRain * .5, hash1(floor(q) + z * 7.)) * smoothstep(.08, 0., abs(c.x - .5)) * smoothstep(0., .5, c.y) * smoothstep(.62, .5, c.y); } }
-  col *= 1. + uFlash * .9; o = vec4(max(col, 0.), 1.);
+  col *= 1. + uFlash * .9; o = vec4(max(col, 0.), open_);
 }`;
+
+// Carte d'ombres : une hauteur d'ombre par point du sol, recalculée seulement quand le soleil bouge.
+export const SHADOWS = `${HEAD} uniform sampler2D uField; uniform vec2 uRes; uniform vec3 uSun; uniform float uLift; out vec4 o;
+void main(){ vec2 g = gl_FragCoord.xy / uRes * W; float len = length(uSun.xy); vec2 d = uSun.xy / max(len, .001); float slope = max(uSun.z, .18) * .58 / max(len, .2) / uLift; float best = -1., far = 0.;
+  for (int i = 0; i < 48; i++){ float s = 2. + float(i) * 2.3; float q = texture(uField, (g + d * s) / W).r; q = q < .02 ? -1. : q - s * slope; if (q > best){ best = q; far = s; } } o = vec4(best, far, 0., 1.); }`;
+
+// Rayons : chaque point remonte vers le soleil et compte le ciel que l'horizon, l'îlot et les créatures laissent passer.
+export const GODRAYS = (steps) => `${HEAD} uniform sampler2D uTex; uniform vec2 uRes, uSunAt; uniform vec3 uRayColor; out vec4 o;
+void main(){ vec2 p = gl_FragCoord.xy / uRes * W; vec2 d = (uSunAt - p) / float(${steps}); float jit = fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))); float sum = 0., w = 1., all = 0.;
+  for (int i = 0; i < ${steps}; i++){ vec2 q = p + d * (float(i) + jit); vec4 t = textureLod(uTex, clamp(q, vec2(1.), W - 1.) / W, 0.); sum += t.a * w; all += w; w *= .97; }
+  float near = exp(-max(length(uSunAt - p) - 120., 0.) / 380.); o = vec4(uRayColor * pow(smoothstep(.02, .7, sum / all), 1.5) * near * (1. - .72 * textureLod(uTex, p / W, 0.).a), 1.); }`;
+
+/*
+ * Particules instanciées : un seul rectangle, des milliers de copies placées par la carte graphique.
+ * uKind 0 éclats du jeu, 1 embruns, 2 pluie, 3 neige, 4 poussière, 5 spores, 6 braises.
+ */
+export const PARTICLES_VERTEX = `${HEAD}${UTIL}
+layout(location=0) in vec4 aPlace; layout(location=1) in vec3 aColor;
+uniform int uKind; uniform vec4 uSprays[32]; uniform int uSprayCount; uniform vec3 uCam; uniform vec2 uShake;
+${SKY_UNIFORMS}
+out vec2 vUv; out vec4 vCol; flat out float vStreak;
+void main(){
+  vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; vUv = c; vStreak = 0.; float id = float(gl_InstanceID); vec2 r = hash2(vec2(id, 7.3)), r2 = hash2(vec2(id, 41.7)); vec3 day = uAmbient * 1.5 + uSunColor * .7; vec2 at, size;
+  if (uKind == 0){ at = aPlace.xy; size = vec2(aPlace.z * 1.5); vCol = vec4(aColor * aPlace.w * 1.5, aPlace.w * .35); }
+  else if (uKind == 1){
+    vec4 e = uSprays[gl_InstanceID % uSprayCount]; float T = .8 + r.x * .7; float k = uTime / T + r.y; float ph = fract(k); vec2 b = hash2(vec2(id, floor(k))); float t = ph * T; bool mist = r2.x > .8; float swell = .55 + .45 * sin(uTime * 1.7 + e.x * .05);
+    if (mist){ at = e.xy + vec2((b.x - .5) * 22. + t * 9., -4. - t * 13. * e.z); size = vec2(6. + ph * 13.) * e.z; } else { at = e.xy + vec2((b.x - .5) * 12. + (b.x - .5) * 46. * t, -(26. + b.y * 44.) * e.z * swell * t + 48. * t * t); size = vec2(1. + b.y * 1.5) * (.6 + .4 * e.z); }
+    float a = smoothstep(0., .1, ph) * (1. - ph) * (mist ? .2 * swell : .95); vCol = e.w > 1.5 ? vec4(vec3(.7, 1.1, 1.4) * a, 0.) : e.w > .5 ? vec4(mix(vec3(3.4, 1.1, .16), vec3(1.2, .16, .03), ph) * a * (mist ? .5 : 1.), 0.) : vec4((uAmbient * 1.3 + uSunColor * .9) * vec3(.86, .95, 1.) * a, a); }
+  else {
+    // Chaque grain reste ancré au monde et revient de l'autre côté du cadre.
+    float z = .55 + r2.x * .75; vec2 v = vec2(0.); size = vec2(1.); float tw = .6 + .4 * sin(uTime * 2.4 + r2.y * 40.); float sway = sin(uTime * .8 + r2.y * 30.) * 9.;
+    if (uKind == 2){ float lean = .1 + .16 * uStorm; v = vec2(-lean, 1.) * 760. * z * uTime; size = vec2(.55, 20.) * z; vStreak = 1.; vCol = vec4((uAmbient * 1.6 + uSunColor * .3 + uFlash * .7) * .3 * z, 0.); }
+    else if (uKind == 3){ v = vec2(uWind.x * 6. * z + sway, uTime * 32. * z); size = vec2(2.) * z * z; vCol = vec4(day * .6, .42); }
+    else if (uKind == 4){ v = vec2(uWind.x * 70. * z, sway - uTime * 3.); size = vec2(2.4, 1.) * z; vCol = vec4(vec3(.6, .4, .26) * day * .5, .3) * tw; }
+    else if (uKind == 5){ v = vec2(uWind.x * 5. + sway, -uTime * 7. * z); size = vec2(2.1) * z; vCol = vec4((r2.y > .7 ? vec3(1.2, .7, 1.5) : vec3(.72, 1.4, .5)) * tw * .9, 0.); }
+    else { v = vec2(uWind.x * 9. + sway, -uTime * 38. * z); size = vec2(1.6) * z; vCol = r2.y > .8 ? vec4(day * .12, .4) : vec4(vec3(3., .95, .17) * tw, 0.); }
+    vec2 view = W * uCam.z + 60.; at = mod(r * view + v - uCam.xy, view) + uCam.xy - 30.; if (uKind == 2) at.x += -c.y * size.y * (.1 + .16 * uStorm); }
+  vec2 s = (at + c * size + uShake - uCam.xy) / (W * uCam.z); gl_Position = vec4(s * 2. - 1., 0., 1.); }`;
+export const PARTICLES = `${HEAD}
+in vec2 vUv; in vec4 vCol; flat in float vStreak; out vec4 o;
+void main(){ float a = vStreak > .5 ? (1. - abs(vUv.x)) * smoothstep(-1., .7, vUv.y) * smoothstep(1., .8, vUv.y) : smoothstep(1., .1, length(vUv)); o = vCol * a; }`;
 
 export const BRIGHT = `${HEAD} uniform sampler2D uTex; uniform vec2 uRes; out vec4 o; void main(){ vec3 c = min(texture(uTex, gl_FragCoord.xy / uRes).rgb, 12.); float l = max(c.r, max(c.g, c.b)); o = vec4(c * smoothstep(.75, 1.6, l), 1.); }`;
 export const BLOOM = `${HEAD} uniform sampler2D uTex; uniform vec2 uRes; out vec4 o;
 vec3 tap(vec2 uv, float l){ vec2 e = exp2(l) / vec2(textureSize(uTex, 0)) * .75; vec3 c = textureLod(uTex, uv, l).rgb * 2.; c += textureLod(uTex, uv + e, l).rgb + textureLod(uTex, uv - e, l).rgb + textureLod(uTex, uv + vec2(e.x, -e.y), l).rgb + textureLod(uTex, uv + vec2(-e.x, e.y), l).rgb; return c / 6.; }
 void main(){ vec2 uv = gl_FragCoord.xy / uRes; o = vec4(tap(uv, 1.) * .42 + tap(uv, 2.) * .34 + tap(uv, 3.) * .26 + tap(uv, 4.) * .2 + tap(uv, 5.) * .16, 1.); }`;
-export const POST = `${HEAD}${UTIL} uniform sampler2D uTex, uBloom; uniform vec2 uRes; uniform float uTime, uNight, uContrast, uHeat, uExposure; uniform vec3 uGrade; out vec4 o;
+export const POST = `${HEAD}${UTIL} uniform sampler2D uTex, uBloom, uRays; uniform vec2 uRes; uniform float uRayAmount, uTime, uNight, uContrast, uHeat, uExposure; uniform vec3 uGrade; out vec4 o;
 const mat3 IN = mat3(.59719, .076, .0284, .35458, .90834, .13383, .04823, .01566, .83777); const mat3 OUT = mat3(1.60475, -.10208, -.00327, -.53108, 1.10813, -.07276, -.07367, -.00605, 1.07602);
 vec3 aces(vec3 x){ x = IN * x; x = (x * (x + .0245786) - .000090537) / (x * (.983729 * x + .432951) + .238081); return clamp(OUT * x, 0., 1.); }
 void main(){ vec2 uv = gl_FragCoord.xy / uRes; uv.y = 1. - uv.y; vec2 q = uv + vec2(sin(uv.y * 90. + uTime * 3.), 0.) * .0006 * uHeat; vec2 d = uv - .5; float ca = dot(d, d) * .0028; vec3 c = vec3(texture(uTex, q + d * ca).r, texture(uTex, q).g, texture(uTex, q - d * ca).b);
   vec2 e = 1.1 / vec2(textureSize(uTex, 0)); vec3 near = (texture(uTex, q + vec2(e.x, 0.)).rgb + texture(uTex, q - vec2(e.x, 0.)).rgb + texture(uTex, q + vec2(0., e.y)).rgb + texture(uTex, q - vec2(0., e.y)).rgb) * .25; c = max(c + clamp(c - near, -.12, .12) * .45, 0.);
-  c += texture(uBloom, uv).rgb * .5; c *= uExposure; c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, 1.08) * uGrade; c = aces(c); c = pow(c, vec3(1. / 2.2)); c = mix(c, smoothstep(0., 1., c), .22 + uContrast * .4); c *= 1. - dot(d, d) * .5; c += (hash1(gl_FragCoord.xy + fract(uTime) * 91.) - .5) * .012; o = vec4(c, 1.); }`;
+  c += texture(uBloom, uv).rgb * .5 + texture(uRays, uv).rgb * uRayAmount; c *= uExposure; c = mix(vec3(dot(c, vec3(.2126, .7152, .0722))), c, 1.08) * uGrade; c = aces(c); c = pow(c, vec3(1. / 2.2)); c = mix(c, smoothstep(0., 1., c), .22 + uContrast * .4); c *= 1. - dot(d, d) * .5; c += (hash1(gl_FragCoord.xy + fract(uTime) * 91.) - .5) * .012; o = vec4(c, 1.); }`;

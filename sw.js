@@ -1,6 +1,6 @@
 /* ECHObound — service worker versionné et autonome. */
 const CACHE_PREFIX = 'echobound-';
-const CACHE_VERSION = '2.0.0-pwa.15';
+const CACHE_VERSION = '2.0.0-pwa.16';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 
 const PRECACHE_PATHS = Object.freeze([

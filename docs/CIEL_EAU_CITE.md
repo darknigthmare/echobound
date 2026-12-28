@@ -55,3 +55,18 @@ Coût mesuré en rendu logiciel : environ 30 % de plus par image en Haute. Le r�
 - **Néant** : dalles de marbre à filets d'or sur un verre noir, abîme étoilé à trois profondeurs, vestiges de Nox Arca. Toute la surface reste praticable.
 
 Avec douze habitants costumés, le dessin des silhouettes prend environ 14 ms par image en rendu logiciel, contre 5 avant. Sans fête : environ 7,5. Les façades détaillées demandent le rendu avancé ; l'image classique garde les anciennes. Test : `tests/building-art.test.mjs`.
+
+## Techniques de rendu (pwa.16)
+
+| Technique | Où | État |
+|---|---|---|
+| Albédo | `BAKE`, première texture gravée par carte | déjà présent |
+| Diffusion sous la surface | `skin()` : créatures et décors ; crêtes des vagues au combat | déjà présent, étendu aux vagues |
+| Tone mapping filmique | `POST`, courbe ACES | déjà présent |
+| Shadow mapping | `SHADOWS` : hauteur d'ombre et distance de l'obstacle, recalculées quand le soleil bouge ; quatre lectures adoucies dans `SCENE` | nouveau |
+| Diffusion atmosphérique | `scatter()` dans `VISTA` : Rayleigh, Mie, horizon lointain fondu dans l'air | nouveau |
+| God rays | `GODRAYS` : trajet vers le soleil dans le masque du ciel (nuages, horizon, îlot, créatures) | remplace un bruit |
+| GPU instancing | `PARTICLES_VERTEX` : un appel de dessin par famille (pluie, neige, poussière, spores, braises, embruns, éclats) | nouveau |
+| Embruns | `findSprays` (`src/terrain-field.js`) : eau contre la pierre ou la rive, lave, coulées du Néant ; mer au pied de l'îlot de combat | nouveau |
+
+Limites : le monde vu de dessus n'a pas de ciel, donc ni diffusion atmosphérique ni god rays d'écran ; ses rayons passent par la brume en volume, qui lit la carte d'ombres (Haute et Ultra). Les créatures projettent toujours leur ombre par leur silhouette, hors de la carte d'ombres. Décors et créatures restent peints en 2D et ne sont pas instanciés. « Mouvements réduits » coupe les embruns. L'image classique n'a aucune de ces passes. Test : `tests/render-passes.test.mjs`.

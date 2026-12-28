@@ -321,6 +321,23 @@ export function sampleWater(field, x, y) {
   return field.data[(py * FIELD_WIDTH + px) * 4 + 1];
 }
 
+/** Points d'embruns [x, y, force, famille] : eau contre la pierre (0), lave (1), lumière du Néant (2). */
+export function findSprays(field, theme, limit = 24) {
+  const read = (x, y, channel) => field.data[(clampIndex(y / WORLD_HEIGHT * FIELD_HEIGHT, FIELD_HEIGHT) * FIELD_WIDTH + clampIndex(x / WORLD_WIDTH * FIELD_WIDTH, FIELD_WIDTH)) * 4 + channel];
+  const found = [];
+  for (let step = 0; step < 6000 && found.length < limit; step += 1) {
+    // Suite à faible discrépance : mêmes points à chaque visite, bien répartis.
+    const x = 8 + (step * .754877666 % 1) * (WORLD_WIDTH - 16); const y = 84 + (step * .569840291 % 1) * (WORLD_HEIGHT - 96);
+    const lava = read(x, y, 3) > .5; const water = read(x, y, 1);
+    if (!lava && water < .2 || found.some((other) => Math.hypot(other[0] - x, other[1] - y) < 34)) continue;
+    const rock = [[9, 0], [-9, 0], [0, -9], [0, 9]].some(([dx, dy]) => read(x + dx, y + dy, 0) > .16);
+    const shore = [[7, 0], [-7, 0], [0, -7], [0, 7]].some(([dx, dy]) => read(x + dx, y + dy, 1) < .05);
+    if (lava || rock || shore) found.push([x, y, lava ? .8 : rock ? 1 : .45, lava ? 1 : theme === 'void' ? 2 : 0]);
+  }
+  return found;
+}
+const clampIndex = (value, size) => Math.max(0, Math.min(size - 1, Math.round(value)));
+
 export const hasProfile = (kind) => Object.hasOwn(PROFILES, kind);
 export const structureLift = (kind) => (PROFILES[kind] || DEFAULT_PROFILE).height * ((PROFILES[kind] || DEFAULT_PROFILE).shape === 'basin' ? 0 : 1);
 export const BUILDING_IDS = Object.freeze(Object.keys(BUILDING_SHAPES));
